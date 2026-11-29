@@ -86,8 +86,8 @@ async def register(
 
     Does not sign in: the web app calls ``/auth/login`` next.
     """
-    if not getattr(request.app.state, "user_indexes_ready", False):
-        await ensure_user_indexes(db)  # once per process; MongoDB may not be up when the app starts
+    if not request.app.state.user_indexes_ready:
+        await ensure_user_indexes(db)  # fallback when MongoDB was not up at startup
         request.app.state.user_indexes_ready = True
 
     password_hash = await run_in_threadpool(hash_password, body.password)
