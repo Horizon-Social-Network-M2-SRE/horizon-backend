@@ -58,6 +58,24 @@ TEST_MONGODB_URI=mongodb://localhost:27018 TEST_REDIS_URL=redis://localhost:6380
 
 Fields belonging to another user type are rejected. Use `parse_profile(payload)` to validate.
 
+## API contract
+
+`openapi.json` at the repository root is the contract horizon-web generates its typed client from
+(`npm run api:sync` reads it from `main`). Regenerate it in the same commit as any route or schema change:
+
+```bash
+.venv/bin/python -m app.export_openapi          # write openapi.json
+.venv/bin/python -m app.export_openapi --check  # exit 1 if out of date (a test checks it too)
+```
+
+| Route | Body / response | Status |
+|-------|-----------------|--------|
+| `POST /auth/register` | profile + `password` (8 to 128 characters) → `UserMe` (201) | 409 if the email exists; stub (501) until S1-07 |
+| `GET /users/me` | `UserMe`: the caller's account, with the email | stub (501) |
+| `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown; stub (501) |
+
+Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
+
 ## Container
 
 ```bash
