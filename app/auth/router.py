@@ -1,7 +1,7 @@
 from contextlib import suppress
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 
 from app.auth.deps import CurrentUser, optional_bearer_token
 from app.auth.metrics import LOGINS, REFRESHES
+from app.auth.schemas import RegisterRequest
 from app.auth.security import verify_password
 from app.auth.tokens import (
     InvalidTokenError,
@@ -25,6 +26,7 @@ from app.auth.tokens import (
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis import get_redis
+from app.users.schemas import ErrorResponse, UserMe
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -67,6 +69,20 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
 
 class Me(BaseModel):
     id: str
+
+
+@router.post(
+    "/register",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UserMe,
+    responses={status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"}},
+)
+async def register(body: Annotated[RegisterRequest, Body()]) -> UserMe:
+    """Create an account. The email is stored lowercase and must be unique.
+
+    Does not sign in: the web app calls ``/auth/login`` next.
+    """
+    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Not implemented yet (S1-07)")
 
 
 @router.post("/login", response_model=TokenResponse)
