@@ -1,4 +1,4 @@
-"""The OpenAPI v0 contract (S1-06): register and users routes exist with their schemas, as stubs."""
+"""The OpenAPI v0 contract (S1-06): register and users routes exist with their schemas."""
 
 import json
 
@@ -24,9 +24,8 @@ def test_committed_openapi_json_is_up_to_date():
     assert OPENAPI_FILE.read_text(encoding="utf-8") == render(), "run: python -m app.export_openapi"
 
 
-def test_register_accepts_the_web_form_payload(client):
-    # Valid body: reaches the stub (S1-07 implements it).
-    assert client.post("/auth/register", json=STUDENT).status_code == 501
+def test_register_accepts_the_web_form_payload(services_client):
+    assert services_client.post("/auth/register", json=STUDENT).status_code == 201
 
 
 @pytest.mark.parametrize(
