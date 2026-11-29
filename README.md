@@ -27,7 +27,11 @@ python3 -m venv .venv
 | `/health`       | liveness, no dependencies                                 |
 | `/health/ready` | readiness: pings MongoDB and Redis, `503` if one is down  |
 | `/metrics`      | Prometheus metrics                                        |
-| `/docs`         | OpenAPI UI                                                |
+| `/docs`         | OpenAPI UI (http://localhost:8080/api/docs on the Compose stack) |
+
+Behind the gateway, which strips `/api`, the image runs uvicorn with `UVICORN_ROOT_PATH=/api`, so
+`/docs` loads `/api/openapi.json` and "Try it out" / "Authorize" call `/api/...`. Run the image with
+`-e UVICORN_ROOT_PATH=` to call it directly; `uvicorn` started by hand has no root path.
 
 Configuration (environment or `.env`): `JWT_SECRET` (**required**), `MONGODB_URI` (default `mongodb://localhost:27017`),
 `MONGODB_DB` (`horizon`), `REDIS_URL` (`redis://localhost:6379/0`).
