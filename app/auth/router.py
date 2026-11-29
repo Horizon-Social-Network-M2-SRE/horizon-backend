@@ -32,6 +32,8 @@ from app.users.store import USERS, ensure_user_indexes, new_user_document
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+_USER_ME: TypeAdapter[UserMe] = TypeAdapter(UserMe)
+
 
 class TokenResponse(BaseModel):
     """The refresh token is never in the body: it travels only in an httpOnly cookie."""
@@ -98,7 +100,7 @@ async def register(
         REGISTRATIONS.labels(result="duplicate").inc()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered") from None
     REGISTRATIONS.labels(result="success").inc()
-    return TypeAdapter(UserMe).validate_python({**doc, "id": str(result.inserted_id)})
+    return _USER_ME.validate_python({**doc, "id": str(result.inserted_id)})
 
 
 @router.post("/login", response_model=TokenResponse)
