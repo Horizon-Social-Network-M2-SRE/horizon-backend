@@ -4,14 +4,15 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
 from redis.asyncio import Redis
 
 from app.auth.deps import CurrentUser, optional_bearer_token
-from app.auth.metrics import LOGINS, REFRESHES
+from app.auth.metrics import LOGINS, REFRESHES, REGISTRATIONS
 from app.auth.schemas import RegisterRequest
-from app.auth.security import verify_password
+from app.auth.security import hash_password, verify_password
 from app.auth.tokens import (
     InvalidTokenError,
     TokenPair,
@@ -27,10 +28,9 @@ from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis import get_redis
 from app.users.schemas import ErrorResponse, UserMe
+from app.users.store import USERS, ensure_user_indexes, new_user_document
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-USERS = "users"
 
 
 class TokenResponse(BaseModel):
@@ -77,12 +77,28 @@ class Me(BaseModel):
     response_model=UserMe,
     responses={status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"}},
 )
-async def register(body: Annotated[RegisterRequest, Body()]) -> UserMe:
+async def register(
+    request: Request,
+    body: Annotated[RegisterRequest, Body()],
+    db: Annotated[AsyncDatabase, Depends(get_db)],
+) -> UserMe:
     """Create an account. The email is stored lowercase and must be unique.
 
     Does not sign in: the web app calls ``/auth/login`` next.
     """
-    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Not implemented yet (S1-07)")
+    if not getattr(request.app.state, "user_indexes_ready", False):
+        await ensure_user_indexes(db)  # once per process; MongoDB may not be up when the app starts
+        request.app.state.user_indexes_ready = True
+
+    password_hash = await run_in_threadpool(hash_password, body.password)
+    doc = new_user_document(body, password_hash)
+    try:
+        result = await db[USERS].insert_one(doc)
+    except DuplicateKeyError:
+        REGISTRATIONS.labels(result="duplicate").inc()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered") from None
+    REGISTRATIONS.labels(result="success").inc()
+    return TypeAdapter(UserMe).validate_python({**doc, "id": str(result.inserted_id)})
 
 
 @router.post("/login", response_model=TokenResponse)
