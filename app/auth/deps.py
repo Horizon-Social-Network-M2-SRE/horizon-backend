@@ -7,9 +7,12 @@ from redis.asyncio import Redis
 from app.auth.tokens import AccessClaims, InvalidTokenError, decode_access_token, is_access_token_revoked
 from app.core.redis import get_redis
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+# Relative on purpose: Swagger UI resolves it against the /docs page, so "Authorize" posts to
+# /api/auth/login behind the gateway and to /auth/login when the API is called directly.
+_TOKEN_URL = "auth/login"
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=_TOKEN_URL)
 # Same scheme, but the token may be missing (logout also works from the refresh cookie).
-optional_bearer_token = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+optional_bearer_token = OAuth2PasswordBearer(tokenUrl=_TOKEN_URL, auto_error=False)
 
 _UNAUTHORIZED = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED,
