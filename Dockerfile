@@ -27,6 +27,9 @@ COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 USER 10001:10001
 EXPOSE 8000
+# The gateway (Traefik, the Ingress) strips /api before forwarding. The root path tells /docs to
+# load the schema and call the API under /api. Run with -e UVICORN_ROOT_PATH= to call it directly.
+ENV UVICORN_ROOT_PATH=/api
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200 else 1)"
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
