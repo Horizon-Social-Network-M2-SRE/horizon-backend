@@ -1172,7 +1172,7 @@
         "flows": {
           "password": {
             "scopes": {},
-            "tokenUrl": "/auth/login"
+            "tokenUrl": "auth/login"
           }
         }
       }
