@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
@@ -8,6 +9,7 @@ from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
 from app.core.redis import create_redis
 from app.modules import MODULE_ROUTERS
+from app.users.store import ensure_user_indexes_at_startup
 
 
 @asynccontextmanager
@@ -18,9 +20,14 @@ async def lifespan(app: FastAPI):
     app.state.mongo = mongo
     app.state.db = mongo[settings.mongodb_db]
     app.state.redis = redis
+    app.state.user_indexes_ready = False
+    indexes = asyncio.create_task(ensure_user_indexes_at_startup(app))
     try:
         yield
     finally:
+        indexes.cancel()
+        with suppress(asyncio.CancelledError):
+            await indexes
         await redis.aclose()
         await mongo.close()
 

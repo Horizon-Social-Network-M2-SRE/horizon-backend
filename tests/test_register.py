@@ -1,5 +1,7 @@
 """S1-07: register stores a hashed password and a lowercase, unique email; login works right after."""
 
+import time
+
 import pytest
 from argon2 import PasswordHasher
 
@@ -71,6 +73,17 @@ def test_duplicate_email_is_rejected_with_409(services_client):
     assert response.json() == {"detail": "Email already registered"}
     count = services_client.portal.call(services_client.app.state.db[USERS].count_documents, {})
     assert count == 1
+
+
+def test_unique_index_is_created_at_startup_without_any_register(services_client):
+    state = services_client.app.state
+    for _ in range(50):  # created by a background task of the lifespan
+        if state.user_indexes_ready:
+            break
+        time.sleep(0.05)
+    assert state.user_indexes_ready is True
+    indexes = services_client.portal.call(state.db[USERS].index_information)
+    assert indexes["email_unique"]["unique"] is True
 
 
 def test_unique_index_exists_after_first_register(services_client):
