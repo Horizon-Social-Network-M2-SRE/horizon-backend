@@ -70,7 +70,7 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 
 | Route | Body / response | Status |
 |-------|-----------------|--------|
-| `POST /auth/register` | profile + `password` (8 to 128 characters) → `UserMe` (201) | 409 if the email exists; stub (501) until S1-07 |
+| `POST /auth/register` | profile + `password` (8 to 128 characters) → `UserMe` (201) | 409 if the email exists (unique index on the lowercase email) |
 | `GET /users/me` | `UserMe`: the caller's account, with the email | stub (501) |
 | `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown; stub (501) |
 
