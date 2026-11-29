@@ -9,10 +9,10 @@ def test_metrics_endpoint_exposes_prometheus_format(client):
 
 
 def test_requests_are_counted_by_route_template(client):
-    client.get("/users/does-not-exist")
+    client.get("/no-such-module/abc")
     text = client.get("/metrics").text
     assert 'route="unmatched"' in text
-    assert "/users/does-not-exist" not in text  # raw paths never become labels
+    assert "/no-such-module/abc" not in text  # raw paths never become labels
 
 
 def test_auth_series_exported_at_zero(client):
