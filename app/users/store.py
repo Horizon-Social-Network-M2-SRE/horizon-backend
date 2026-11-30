@@ -14,8 +14,10 @@ USERS = "users"
 
 
 async def ensure_user_indexes(db: AsyncDatabase) -> None:
-    """Unique email (the duplicate check relies on it). Idempotent."""
+    """Unique email (the duplicate check relies on it) and unique Google account. Idempotent."""
     await db[USERS].create_index("email", unique=True, name="email_unique")
+    # Only accounts that signed in with Google have googleSub.
+    await db[USERS].create_index("googleSub", unique=True, sparse=True, name="google_sub_unique")
 
 
 async def ensure_user_indexes_at_startup(app: FastAPI) -> None:
@@ -33,11 +35,17 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def new_user_document(profile: BaseModel, password_hash: str) -> dict[str, Any]:
-    """camelCase document, as read by login (``email``, ``passwordHash``) and the users routes."""
+def new_user_document(profile: BaseModel, password_hash: str | None, google_sub: str | None = None) -> dict[str, Any]:
+    """camelCase document, as read by login (``email``, ``passwordHash``) and the users routes.
+
+    An account created with Google has ``googleSub`` and no ``passwordHash`` (password sign-in
+    then always fails for it, see ``verify_password``)."""
     doc = profile.model_dump(by_alias=True, exclude={"password"}, exclude_none=True, mode="json")
     doc["email"] = normalize_email(doc["email"])
-    doc["passwordHash"] = password_hash
+    if password_hash:
+        doc["passwordHash"] = password_hash
+    if google_sub:
+        doc["googleSub"] = google_sub
     doc["searchName"] = f"{doc['firstName']} {doc['lastName']}".lower()
     doc["createdAt"] = datetime.now(UTC)
     return doc

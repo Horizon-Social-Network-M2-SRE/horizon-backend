@@ -1,0 +1,223 @@
+"""Sign in and sign up with a Horizon Google account (see app/auth/google.py for the checks).
+
+Browser flow:
+1. ``GET /auth/google/start``: redirect to Google, with ``state`` in a short-lived cookie.
+2. ``GET /auth/google/callback``: Google sends the browser back. An existing account (same
+   Google account, or same email, then linked) is signed in and sent to ``/feed``; a new person
+   is sent to ``/register/google`` with a pending sign-up kept 15 minutes.
+3. ``GET``/``POST /auth/google/signup``: the profile step reads what Google said, then creates
+   the account with the chosen role and signs in.
+Every refusal goes back to ``/login?error=google_<reason>``, which the web app explains.
+"""
+
+import json
+import logging
+import secrets
+from dataclasses import asdict
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
+from redis.asyncio import Redis
+
+from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
+from app.auth.metrics import GOOGLE_SIGNINS
+from app.auth.router import TokenResponse, _token_response
+from app.auth.schemas import GoogleSignupPending, GoogleSignupRequest
+from app.auth.tokens import issue_tokens
+from app.core.config import Settings
+from app.core.db import get_db
+from app.core.redis import get_redis
+from app.models.profile import parse_profile
+from app.users.schemas import ErrorResponse
+from app.users.store import USERS, ensure_user_indexes, new_user_document
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/auth/google", tags=["auth"])
+
+STATE_PREFIX = "auth:google:state:"
+SIGNUP_PREFIX = "auth:google:signup:"
+STATE_COOKIE = "google_state"
+SIGNUP_COOKIE = "google_signup"
+STATE_TTL_SECONDS = 10 * 60
+SIGNUP_TTL_SECONDS = 15 * 60
+
+
+def get_google(request: Request) -> GoogleOAuth | None:
+    """The configured Google client, or None when GOOGLE_CLIENT_ID/SECRET are not set."""
+    return request.app.state.google
+
+
+def _cookie_path(settings: Settings) -> str:
+    # Same prefix the browser sees as the refresh cookie (/api/auth behind the gateway).
+    return f"{settings.refresh_cookie_path.rstrip('/')}/google"
+
+
+def _set_cookie(response: Response, name: str, value: str, max_age: int, settings: Settings) -> None:
+    # Lax, not Strict: the callback is a top-level navigation coming from accounts.google.com.
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        path=_cookie_path(settings),
+        secure=settings.refresh_cookie_secure,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _clear_cookie(response: Response, name: str, settings: Settings) -> None:
+    response.delete_cookie(
+        name, path=_cookie_path(settings), secure=settings.refresh_cookie_secure, httponly=True, samesite="lax"
+    )
+
+
+def _back_to_login(reason: str, settings: Settings) -> RedirectResponse:
+    response = RedirectResponse(f"/login?error=google_{reason}", status_code=status.HTTP_303_SEE_OTHER)
+    _clear_cookie(response, STATE_COOKIE, settings)
+    return response
+
+
+@router.get("/start", response_class=RedirectResponse, status_code=status.HTTP_302_FOUND)
+async def google_start(
+    request: Request,
+    redis: Annotated[Redis, Depends(get_redis)],
+    google: Annotated[GoogleOAuth | None, Depends(get_google)],
+) -> Response:
+    """Send the browser to Google. Without a configured Google client, back to sign-in."""
+    settings: Settings = request.app.state.settings
+    if google is None:
+        return _back_to_login("unavailable", settings)
+    state, nonce, pkce = secrets.token_urlsafe(32), secrets.token_urlsafe(32), Pkce.new()
+    await redis.set(STATE_PREFIX + state, json.dumps({"verifier": pkce.verifier, "nonce": nonce}), ex=STATE_TTL_SECONDS)
+    response = RedirectResponse(
+        google.authorization_url(state, nonce, pkce.challenge), status_code=status.HTTP_302_FOUND
+    )
+    _set_cookie(response, STATE_COOKIE, state, STATE_TTL_SECONDS, settings)
+    return response
+
+
+@router.get("/callback", response_class=RedirectResponse, status_code=status.HTTP_303_SEE_OTHER)
+async def google_callback(
+    request: Request,
+    db: Annotated[AsyncDatabase, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+    google: Annotated[GoogleOAuth | None, Depends(get_google)],
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> Response:
+    """Google sends the browser back here: sign in, or start the profile step for a new person."""
+    settings: Settings = request.app.state.settings
+    if google is None:
+        return _back_to_login("unavailable", settings)
+    # The state is single-use (GETDEL) and must match this browser's cookie: no forged callback.
+    flow = await redis.getdel(STATE_PREFIX + state) if state and len(state) <= 128 else None
+    cookie_state = request.cookies.get(STATE_COOKIE, "")
+    if error or not code:
+        GOOGLE_SIGNINS.labels("cancelled").inc()
+        return _back_to_login("cancelled", settings)
+    if not flow or not state or not secrets.compare_digest(cookie_state.encode(), state.encode()):
+        GOOGLE_SIGNINS.labels("failure").inc()
+        return _back_to_login("failed", settings)
+
+    stored = json.loads(flow)
+    try:
+        id_token = await google.exchange_code(code, stored["verifier"])
+        identity = await google.verify_id_token(id_token, stored["nonce"])
+    except GoogleDomainError as exc:
+        GOOGLE_SIGNINS.labels("refused").inc()
+        logger.info("google sign-in refused: %s", exc)
+        return _back_to_login("domain", settings)
+    except GoogleAuthError as exc:
+        GOOGLE_SIGNINS.labels("failure").inc()
+        logger.warning("google sign-in failed: %s", exc)
+        return _back_to_login("failed", settings)
+
+    user = await db[USERS].find_one({"googleSub": identity.sub}, {"_id": 1})
+    if user is None:
+        user = await db[USERS].find_one({"email": identity.email}, {"_id": 1, "googleSub": 1})
+        if user is not None:
+            if user.get("googleSub") not in (None, identity.sub):
+                GOOGLE_SIGNINS.labels("failure").inc()
+                return _back_to_login("failed", settings)
+            # Same verified Horizon email: link the Google account to the existing one.
+            await db[USERS].update_one({"_id": user["_id"]}, {"$set": {"googleSub": identity.sub}})
+
+    if user is not None:
+        pair = await issue_tokens(redis, str(user["_id"]), settings)
+        response = RedirectResponse("/feed", status_code=status.HTTP_303_SEE_OTHER)
+        _token_response(response, pair, settings)
+        _clear_cookie(response, STATE_COOKIE, settings)
+        GOOGLE_SIGNINS.labels("success").inc()
+        return response
+
+    token = secrets.token_urlsafe(32)
+    await redis.set(SIGNUP_PREFIX + token, json.dumps(asdict(identity)), ex=SIGNUP_TTL_SECONDS)
+    response = RedirectResponse("/register/google", status_code=status.HTTP_303_SEE_OTHER)
+    _set_cookie(response, SIGNUP_COOKIE, token, SIGNUP_TTL_SECONDS, settings)
+    _clear_cookie(response, STATE_COOKIE, settings)
+    GOOGLE_SIGNINS.labels("signup").inc()
+    return response
+
+
+async def _pending(request: Request, redis: Redis) -> GoogleIdentity | None:
+    token = request.cookies.get(SIGNUP_COOKIE)
+    raw = await redis.get(SIGNUP_PREFIX + token) if token and len(token) <= 128 else None
+    return GoogleIdentity(**json.loads(raw)) if raw else None
+
+
+_NO_PENDING: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "No Google sign-up in progress (expired)"}
+}
+
+
+@router.get("/signup", response_model=GoogleSignupPending, responses=_NO_PENDING)
+async def google_signup_pending(request: Request, redis: Annotated[Redis, Depends(get_redis)]) -> GoogleSignupPending:
+    """What Google said about the person on the profile step: email and name."""
+    identity = await _pending(request, redis)
+    if identity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Google sign-up in progress")
+    return GoogleSignupPending(email=identity.email, first_name=identity.first_name, last_name=identity.last_name)
+
+
+@router.post(
+    "/signup",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        **_NO_PENDING,
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"},
+    },
+)
+async def google_signup(
+    request: Request,
+    response: Response,
+    body: Annotated[GoogleSignupRequest, Body()],
+    db: Annotated[AsyncDatabase, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> TokenResponse:
+    """Create the account from the Google identity plus the chosen role, then sign in."""
+    settings: Settings = request.app.state.settings
+    identity = await _pending(request, redis)
+    if identity is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Google sign-up in progress")
+    if not request.app.state.user_indexes_ready:
+        await ensure_user_indexes(db)
+        request.app.state.user_indexes_ready = True
+
+    # The email always comes from Google, never from the request body.
+    profile = parse_profile({**body.model_dump(by_alias=True), "email": identity.email})
+    doc = new_user_document(profile, password_hash=None, google_sub=identity.sub)
+    try:
+        result = await db[USERS].insert_one(doc)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered") from None
+    await redis.delete(SIGNUP_PREFIX + (request.cookies.get(SIGNUP_COOKIE) or ""))
+
+    pair = await issue_tokens(redis, str(result.inserted_id), settings)
+    _clear_cookie(response, SIGNUP_COOKIE, settings)
+    return _token_response(response, pair, settings)
