@@ -36,6 +36,25 @@ Behind the gateway, which strips `/api`, the image runs uvicorn with `UVICORN_RO
 Configuration (environment or `.env`): `JWT_SECRET` (**required**), `MONGODB_URI` (default `mongodb://localhost:27017`),
 `MONGODB_DB` (`horizon`), `REDIS_URL` (`redis://localhost:6379/0`).
 
+## Commit checks
+
+Install the hooks once per clone (they come with the dev extra):
+
+```bash
+.venv/bin/pre-commit install      # pre-commit (ruff) and commit-msg hooks
+```
+
+| When | Check |
+| --- | --- |
+| `git commit` (pre-commit) | `ruff check` and `ruff format` on the staged files (ruff 0.17.6, same as CI) |
+| `git commit` (commit-msg) | Conventional Commit with the issue number: `feat(auth): add logout endpoint (#12)`, header of at most 100 characters, the issue in the header or in a `Refs: #12` footer |
+| Pull request (CI) | `Conventional commits` checks every commit of the pull request; `ci / lint` runs ruff |
+
+Allowed types: `feat`, `fix`, `test`, `refactor`, `docs`, `ci`, `build`, `chore`, `perf`
+(rules: docs/process/commits-and-reviews.md in horizon-documentation). Run everything by hand with
+`.venv/bin/pre-commit run --all-files`. A rejected message is kept in `.git/COMMIT_EDITMSG`: fix it
+with `git commit -e -F .git/COMMIT_EDITMSG`.
+
 ## Tests
 
 Tests needing MongoDB or Redis are skipped when they are unreachable. To run everything:
