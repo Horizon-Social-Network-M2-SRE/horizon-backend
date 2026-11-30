@@ -69,3 +69,7 @@ class GoogleSignupPending(BaseModel):
     email: str
     first_name: str
     last_name: str
+
+
+class GoogleStatus(BaseModel):
+    enabled: bool
