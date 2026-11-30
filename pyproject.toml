@@ -7,7 +7,10 @@ dependencies = [
     "fastapi>=0.115",
     "pydantic[email]>=2.9",
     "pydantic-settings>=2.6",
-    "pyjwt>=2.10",
+    # crypto: RS256, to verify Google ID tokens.
+    "pyjwt[crypto]>=2.10",
+    # Server-side calls to Google (OAuth code exchange).
+    "httpx>=0.27",
     "argon2-cffi>=23.1",
     "python-multipart>=0.0.18",
     "pymongo>=4.10",
