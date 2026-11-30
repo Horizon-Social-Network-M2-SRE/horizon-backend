@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from app.auth.google import GoogleOAuth
 from app.core.config import Settings, get_settings
 from app.core.db import create_mongo_client
 from app.core.health import router as health_router
@@ -36,6 +37,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.settings = settings
+    app.state.google = (
+        GoogleOAuth(
+            settings.google_client_id or "",
+            settings.google_client_secret.get_secret_value() if settings.google_client_secret else "",
+            settings.google_redirect_uri,
+            settings.google_allowed_domains,
+        )
+        if settings.google_enabled
+        else None
+    )
     app.include_router(health_router)
     for router in MODULE_ROUTERS:
         app.include_router(router)

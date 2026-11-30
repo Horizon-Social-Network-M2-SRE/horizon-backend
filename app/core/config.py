@@ -28,6 +28,18 @@ class Settings(BaseSettings):
     refresh_cookie_path: str = "/api/auth"
     refresh_cookie_secure: bool = True
 
+    # Sign in with Google. Off until GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set.
+    # The redirect URI is the one registered on the Google OAuth client, as the browser sees it.
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_redirect_uri: str = "http://localhost:8080/api/auth/google/callback"
+    # Only verified accounts on these domains may sign in with Google.
+    google_allowed_domains: list[str] = ["horizon-tech.tn", "horizon-university.tn"]
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
 
 @lru_cache
 def get_settings() -> Settings:
