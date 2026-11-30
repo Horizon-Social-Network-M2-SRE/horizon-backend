@@ -1,0 +1,36 @@
+name: commits
+
+# The commit-msg hook (S1-05) again in CI: a hook can be skipped with --no-verify or not installed,
+# so every commit of a pull request is checked here. Ruff runs in `ci / lint` (ci.yml).
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    name: Conventional commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check every commit of the pull request
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          for sha in $(git rev-list --reverse "$BASE..$HEAD"); do
+            if git log -1 --format=%B "$sha" | python scripts/check_commit_message.py -; then
+              echo "ok   ${sha:0:7} $(git log -1 --format=%s "$sha")"
+            else
+              echo "::error::commit ${sha:0:7} does not follow the commit rules (docs/process/commits-and-reviews.md)"
+              status=1
+            fi
+          done
+          exit $status
