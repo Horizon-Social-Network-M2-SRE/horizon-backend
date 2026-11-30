@@ -1,0 +1,20 @@
+# Local commit checks (S1-05). Install once: pip install -e '.[dev]' && pre-commit install
+# The same checks run in CI: ruff in `ci / lint`, the message in `Conventional commits` (commits.yml).
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6  # same release as the CI lint (ruff-version of python-ci.yml) and the dev extra
+    hooks:
+      - id: ruff-check
+        stages: [pre-commit]
+      - id: ruff-format
+        stages: [pre-commit]
+
+  - repo: local
+    hooks:
+      - id: conventional-commit
+        name: Conventional Commit with the issue number
+        entry: python scripts/check_commit_message.py
+        language: python
+        stages: [commit-msg]
