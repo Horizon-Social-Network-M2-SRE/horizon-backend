@@ -251,6 +251,207 @@
         ]
       }
     },
+    "/auth/google/start": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Start",
+        "description": "Send the browser to Google. Without a configured Google client, back to sign-in.",
+        "operationId": "google_start_auth_google_start_get",
+        "responses": {
+          "302": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/auth/google/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Callback",
+        "description": "Google sends the browser back here: sign in, or start the profile step for a new person.",
+        "operationId": "google_callback_auth_google_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/google/signup": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Signup Pending",
+        "description": "What Google said about the person on the profile step: email and name.",
+        "operationId": "google_signup_pending_auth_google_signup_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleSignupPending"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Google sign-up in progress (expired)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Signup",
+        "description": "Create the account from the Google identity plus the chosen role, then sign in.",
+        "operationId": "google_signup_auth_google_signup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StudentGoogleSignup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/StaffGoogleSignup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TeacherGoogleSignup"
+                  }
+                ],
+                "title": "Body",
+                "discriminator": {
+                  "propertyName": "userType",
+                  "mapping": {
+                    "student": "#/components/schemas/StudentGoogleSignup",
+                    "staff": "#/components/schemas/StaffGoogleSignup",
+                    "teacher": "#/components/schemas/TeacherGoogleSignup"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Google sign-up in progress (expired)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Email already registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/users/me": {
       "get": {
         "tags": [
@@ -477,6 +678,30 @@
         "title": "ErrorResponse",
         "description": "Body of every error answered by the API itself (401, 404, 409...); 422 uses FastAPI's format."
       },
+      "GoogleSignupPending": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "firstName": {
+            "type": "string",
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "title": "Lastname"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "firstName",
+          "lastName"
+        ],
+        "title": "GoogleSignupPending",
+        "description": "What Google told us about a person who has no account yet (shown on the profile step)."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -502,6 +727,42 @@
           "id"
         ],
         "title": "Me"
+      },
+      "StaffGoogleSignup": {
+        "properties": {
+          "firstName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Lastname"
+          },
+          "userType": {
+            "type": "string",
+            "const": "staff",
+            "title": "Usertype"
+          },
+          "adminRole": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Adminrole"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "firstName",
+          "lastName",
+          "userType",
+          "adminRole"
+        ],
+        "title": "StaffGoogleSignup"
       },
       "StaffMe": {
         "properties": {
@@ -702,6 +963,42 @@
         ],
         "title": "StaffRegister"
       },
+      "StudentGoogleSignup": {
+        "properties": {
+          "firstName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Lastname"
+          },
+          "userType": {
+            "type": "string",
+            "const": "student",
+            "title": "Usertype"
+          },
+          "major": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Major"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "firstName",
+          "lastName",
+          "userType",
+          "major"
+        ],
+        "title": "StudentGoogleSignup"
+      },
       "StudentMe": {
         "properties": {
           "id": {
@@ -900,6 +1197,42 @@
           "password"
         ],
         "title": "StudentRegister"
+      },
+      "TeacherGoogleSignup": {
+        "properties": {
+          "firstName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Lastname"
+          },
+          "userType": {
+            "type": "string",
+            "const": "teacher",
+            "title": "Usertype"
+          },
+          "speciality": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Speciality"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "firstName",
+          "lastName",
+          "userType",
+          "speciality"
+        ],
+        "title": "TeacherGoogleSignup"
       },
       "TeacherMe": {
         "properties": {
