@@ -89,22 +89,47 @@ def test_new_horizon_account_signs_up_with_a_role(services_client, google):
     assert services_client.get("/auth/google/signup").status_code == 404
 
 
-def test_existing_account_with_the_same_email_is_linked_and_signed_in(services_client, google):
+def test_first_google_link_takes_the_account_over(services_client, google):
+    # Register does not verify emails: someone may have registered this address with a password.
     db = services_client.app.state.db
     services_client.portal.call(
         db[USERS].insert_one,
         {"email": EXISTING.email, "passwordHash": hash_password("pass-word-1"), "firstName": "Ada"},
     )
+    squatter = services_client.post("/auth/login", data={"username": EXISTING.email, "password": "pass-word-1"})
+    old_access = squatter.json()["access_token"]
+    old_refresh = services_client.cookies.get("refresh_token")
+
     response = _callback(services_client, code="existing", state=_start(services_client))
     assert response.status_code == 303
     assert response.headers["location"] == "/feed"
-    assert services_client.post("/auth/refresh").status_code == 200  # the refresh cookie was set
+    assert services_client.post("/auth/refresh").status_code == 200  # the Google owner is signed in
 
     [user] = _users(services_client)
     assert user["googleSub"] == "g-old"
-    # Password sign-in still works for the linked account.
+    assert "passwordHash" not in user
+    # The password set before the link no longer works, and its open session has ended.
     login = services_client.post("/auth/login", data={"username": EXISTING.email, "password": "pass-word-1"})
-    assert login.status_code == 200
+    assert login.status_code == 401
+    assert services_client.get("/auth/me", headers={"Authorization": f"Bearer {old_access}"}).status_code == 401
+    replay = services_client.post("/auth/refresh", headers={"Cookie": f"refresh_token={old_refresh}"})
+    assert replay.status_code == 401
+
+
+def test_later_google_sign_ins_keep_the_other_sessions(services_client, google):
+    _callback(services_client, code="new", state=_start(services_client))
+    created = services_client.post(
+        "/auth/google/signup", json={"firstName": "Nour", "lastName": "Saidi", "userType": "student", "major": "SRE"}
+    )
+    first_access = created.json()["access_token"]
+    _callback(services_client, code="new", state=_start(services_client))  # signs in again, no link
+    assert services_client.get("/auth/me", headers={"Authorization": f"Bearer {first_access}"}).status_code == 200
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_the_web_app_can_ask_whether_google_is_on(services_client, configured):
+    services_client.app.state.google = FakeGoogle() if configured else None
+    assert services_client.get("/auth/google").json() == {"enabled": configured}
 
 
 def test_google_account_without_password_cannot_sign_in_with_a_password(services_client, google):

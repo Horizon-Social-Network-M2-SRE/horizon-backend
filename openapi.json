@@ -251,6 +251,28 @@
         ]
       }
     },
+    "/auth/google": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Status",
+        "description": "Whether Sign in with Google is configured, so the web app shows the button only then.",
+        "operationId": "google_status_auth_google_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/google/start": {
       "get": {
         "tags": [
@@ -701,6 +723,19 @@
         ],
         "title": "GoogleSignupPending",
         "description": "What Google told us about a person who has no account yet (shown on the profile step)."
+      },
+      "GoogleStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "GoogleStatus"
       },
       "HTTPValidationError": {
         "properties": {

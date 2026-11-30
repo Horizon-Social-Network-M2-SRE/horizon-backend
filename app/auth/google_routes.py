@@ -25,8 +25,8 @@ from redis.asyncio import Redis
 from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
 from app.auth.metrics import GOOGLE_SIGNINS
 from app.auth.router import TokenResponse, _token_response
-from app.auth.schemas import GoogleSignupPending, GoogleSignupRequest
-from app.auth.tokens import issue_tokens
+from app.auth.schemas import GoogleSignupPending, GoogleSignupRequest, GoogleStatus
+from app.auth.tokens import issue_tokens, revoke_user_sessions
 from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis import get_redis
@@ -79,6 +79,12 @@ def _back_to_login(reason: str, settings: Settings) -> RedirectResponse:
     response = RedirectResponse(f"/login?error=google_{reason}", status_code=status.HTTP_303_SEE_OTHER)
     _clear_cookie(response, STATE_COOKIE, settings)
     return response
+
+
+@router.get("", response_model=GoogleStatus)
+async def google_status(google: Annotated[GoogleOAuth | None, Depends(get_google)]) -> GoogleStatus:
+    """Whether Sign in with Google is configured, so the web app shows the button only then."""
+    return GoogleStatus(enabled=google is not None)
 
 
 @router.get("/start", response_class=RedirectResponse, status_code=status.HTTP_302_FOUND)
@@ -144,8 +150,14 @@ async def google_callback(
             if user.get("googleSub") not in (None, identity.sub):
                 GOOGLE_SIGNINS.labels("failure").inc()
                 return _back_to_login("failed", settings)
-            # Same verified Horizon email: link the Google account to the existing one.
-            await db[USERS].update_one({"_id": user["_id"]}, {"$set": {"googleSub": identity.sub}})
+            # Same email, now proven by Google: the Google account owns it from here on. Register does
+            # not verify emails, so whoever set a password on this address may not be its owner:
+            # drop the password and end every open session, then sign the Google owner in.
+            await db[USERS].update_one(
+                {"_id": user["_id"]}, {"$set": {"googleSub": identity.sub}, "$unset": {"passwordHash": ""}}
+            )
+            ended = await revoke_user_sessions(redis, str(user["_id"]))
+            logger.info("google account linked by email: password removed, %d session(s) ended", ended)
 
     if user is not None:
         pair = await issue_tokens(redis, str(user["_id"]), settings)

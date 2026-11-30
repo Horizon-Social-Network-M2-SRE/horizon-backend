@@ -166,6 +166,20 @@ async def revoke_session(redis: Redis, session_id: str) -> None:
         await redis.delete(REFRESH_PREFIX + digest)
 
 
+async def revoke_user_sessions(redis: Redis, user_id: str) -> int:
+    """End every session of a user (their refresh tokens stop working, their access tokens are
+    refused). Sessions are not indexed by user, so this scans the refresh keys: rare (on the first
+    Google link of an account) and fine at this scale."""
+    session_ids: list[str] = []
+    async for key in redis.scan_iter(match=REFRESH_PREFIX + "*", count=500):
+        owner = cast(str | None, await redis.get(key))
+        if owner and owner.partition(":")[0] == user_id:
+            session_ids.append(owner.partition(":")[2])
+    for session_id in session_ids:
+        await revoke_session(redis, session_id)
+    return len(session_ids)
+
+
 async def deny_access_token(redis: Redis, claims: AccessClaims, now: float | None = None) -> None:
     remaining = claims.exp - int(now if now is not None else time.time())
     if remaining > 0:
