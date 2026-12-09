@@ -521,6 +521,93 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "The account no longer exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Update Me",
+        "description": "Edit the signed-in user's profile. Only the fields sent change; returns the updated account.",
+        "operationId": "update_me_users_me_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/StudentMe"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StaffMe"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TeacherMe"
+                    }
+                  ],
+                  "title": "Response Update Me Users Me Patch",
+                  "discriminator": {
+                    "propertyName": "userType",
+                    "mapping": {
+                      "student": "#/components/schemas/StudentMe",
+                      "staff": "#/components/schemas/StaffMe",
+                      "teacher": "#/components/schemas/TeacherMe"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The account no longer exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid field, email or userType sent, or the type-specific field of another type"
           }
         },
         "security": [
@@ -762,6 +849,109 @@
           "id"
         ],
         "title": "Me"
+      },
+      "ProfileUpdate": {
+        "properties": {
+          "firstName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firstname"
+          },
+          "lastName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastname"
+          },
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bio"
+          },
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatarurl"
+          },
+          "major": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Major"
+          },
+          "adminRole": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adminrole"
+          },
+          "speciality": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speciality"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProfileUpdate",
+        "description": "Body of ``PATCH /users/me``: only the fields sent change.\n\n``email`` and ``userType`` cannot be changed (any unknown field is a 422). Only the\ntype-specific field of the caller's own type is accepted (checked against the account).\n``bio`` and ``avatarUrl`` sent as ``null`` are removed; the other fields cannot be null.",
+        "examples": [
+          {
+            "bio": "Final-year student, into SRE",
+            "major": "Software Engineering"
+          }
+        ]
       },
       "StaffGoogleSignup": {
         "properties": {

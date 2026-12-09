@@ -1,4 +1,4 @@
-"""The OpenAPI v0 contract (S1-06): register and users routes exist with their schemas."""
+"""The API contract (S1-06, users routes implemented in S2-02): routes exist with their schemas."""
 
 import json
 
@@ -59,8 +59,9 @@ def test_users_routes_need_a_token(client, path):
 
 
 @pytest.mark.parametrize("path", ["/users/me", f"/users/{USER_ID}"])
-def test_users_routes_are_stubs_once_signed_in(services_client, auth_headers, path):
-    assert services_client.get(path, headers=auth_headers).status_code == 501
+def test_users_routes_are_implemented_once_signed_in(services_client, auth_headers, path):
+    # USER_ID has no account in the test database: implemented routes answer 404, not 501.
+    assert services_client.get(path, headers=auth_headers).status_code == 404
 
 
 def test_user_id_must_be_an_object_id(services_client, auth_headers):
