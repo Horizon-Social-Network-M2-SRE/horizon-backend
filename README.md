@@ -90,8 +90,14 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | Route | Body / response | Status |
 |-------|-----------------|--------|
 | `POST /auth/register` | profile + `password` (8 to 128 characters) → `UserMe` (201) | 409 if the email exists (unique index on the lowercase email) |
-| `GET /users/me` | `UserMe`: the caller's account, with the email | stub (501) |
-| `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown; stub (501) |
+| `GET /users/me` | `UserMe`: the caller's account, with the email | 404 if the account no longer exists |
+| `PATCH /users/me` | `ProfileUpdate` (only the fields sent change) → `UserMe` | 422 for `email`, `userType`, an unknown field, a null required field, or the type-specific field of another type |
+| `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown |
+
+**Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
+(the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
+`PATCH /users/me` deletes the key, so the next read sees the edit. Unknown ids are not cached.
+Metric: `users_profile_cache_total{result="hit|miss"}`. Editing the name also updates `searchName`.
 
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
 
