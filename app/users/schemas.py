@@ -6,10 +6,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.models.profile import UserType
+from app.models.profile import NonEmptyStr, UserType
 
 ObjectIdStr = Annotated[str, Field(pattern=r"^[0-9a-f]{24}$", examples=["6b0b8e4c90f036645dc31e47"])]
 
@@ -53,6 +53,38 @@ class TeacherMe(TeacherPublic):
 
 UserPublic = Annotated[StudentPublic | StaffPublic | TeacherPublic, Field(discriminator="user_type")]
 UserMe = Annotated[StudentMe | StaffMe | TeacherMe, Field(discriminator="user_type")]
+
+
+class ProfileUpdate(BaseModel):
+    """Body of ``PATCH /users/me``: only the fields sent change.
+
+    ``email`` and ``userType`` cannot be changed (any unknown field is a 422). Only the
+    type-specific field of the caller's own type is accepted (checked against the account).
+    ``bio`` and ``avatarUrl`` sent as ``null`` are removed; the other fields cannot be null.
+    """
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        extra="forbid",
+        str_strip_whitespace=True,
+        json_schema_extra={"examples": [{"bio": "Final-year student, into SRE", "major": "Software Engineering"}]},
+    )
+
+    first_name: NonEmptyStr | None = None
+    last_name: NonEmptyStr | None = None
+    bio: Annotated[str, StringConstraints(max_length=500)] | None = None
+    avatar_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    major: NonEmptyStr | None = None
+    admin_role: NonEmptyStr | None = None
+    speciality: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def _required_fields_are_not_null(self) -> "ProfileUpdate":
+        for name in ("first_name", "last_name", "major", "admin_role", "speciality"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{to_camel(name)} cannot be null")
+        return self
 
 
 class ErrorResponse(BaseModel):
