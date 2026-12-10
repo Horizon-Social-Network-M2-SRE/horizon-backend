@@ -251,7 +251,7 @@
           "auth"
         ],
         "summary": "Me",
-        "description": "The id of the signed-in account. 401 when the access token is missing, invalid, expired\nor signed out.",
+        "description": "The id of the signed-in account. 401 when the access token is missing, invalid, expired\nor signed out; 503 when the session cannot be checked (Redis down).",
         "operationId": "me_auth_me_get",
         "responses": {
           "200": {
@@ -266,6 +266,16 @@
           },
           "401": {
             "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
             "content": {
               "application/json": {
                 "schema": {

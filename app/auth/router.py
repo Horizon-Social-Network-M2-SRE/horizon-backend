@@ -193,9 +193,15 @@ async def logout(
 @router.get(
     "/me",
     response_model=Me,
-    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"}},
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+        },
+    },
 )
 async def me(claims: CurrentUser) -> Me:
     """The id of the signed-in account. 401 when the access token is missing, invalid, expired
-    or signed out."""
+    or signed out; 503 when the session cannot be checked (Redis down)."""
     return Me(id=claims.user_id)

@@ -318,7 +318,7 @@ def test_cache_error_series_is_exported_from_the_start(services_client):
     assert _count(services_client, "error") >= 0
 
 
-@pytest.mark.parametrize(("method", "path"), [("GET", "/users/me"), ("PATCH", "/users/me")])
+@pytest.mark.parametrize(("method", "path"), [("GET", "/users/me"), ("PATCH", "/users/me"), ("GET", "/auth/me")])
 def test_redis_down_is_a_503_not_a_500(services_client, ada, redis_down, method, path):
     """Sessions live in Redis: without it the token cannot be checked, so the request is
     refused (a signed-out token must not work again), with a 503 the client can retry."""
