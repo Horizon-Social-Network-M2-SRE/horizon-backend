@@ -14,8 +14,9 @@ other types are rejected (``extra="forbid"``).
 
 from enum import StrEnum
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 
@@ -26,6 +27,24 @@ class UserType(StrEnum):
 
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+def _http_url(value: str) -> str:
+    """Only http(s) links with a host: a javascript: or data: avatar would run or embed
+    content wherever the web app renders it."""
+    parts = urlsplit(value)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise ValueError("must be an http or https URL")
+    return value
+
+
+# Stored as sent (no normalisation), so the web app gets back exactly the link it saved.
+HttpUrlStr = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=2048),
+    AfterValidator(_http_url),
+    Field(examples=["https://example.com/avatar.png"]),
+]
 
 
 class ProfileBase(BaseModel):
@@ -42,7 +61,7 @@ class ProfileBase(BaseModel):
     last_name: NonEmptyStr
     email: EmailStr
     bio: Annotated[str, StringConstraints(max_length=500)] | None = None
-    avatar_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    avatar_url: HttpUrlStr | None = None
 
 
 class StudentProfile(ProfileBase):
