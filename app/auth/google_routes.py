@@ -21,7 +21,6 @@ from fastapi.responses import RedirectResponse
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 
 from app.auth.deps import REDIS_UNAVAILABLE
 from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
@@ -31,7 +30,7 @@ from app.auth.schemas import GoogleSignupPending, GoogleSignupRequest, GoogleSta
 from app.auth.tokens import issue_tokens, revoke_user_sessions
 from app.core.config import Settings
 from app.core.db import get_db
-from app.core.redis import get_redis
+from app.core.redis import REDIS_OUTAGE_ERRORS, get_redis
 from app.models.profile import parse_profile
 from app.users.schemas import ErrorResponse
 from app.users.store import USERS, ensure_user_indexes, new_user_document
@@ -77,7 +76,7 @@ def _clear_cookie(response: Response, name: str, settings: Settings) -> None:
     )
 
 
-def _redis_down(step: str, exc: RedisError, settings: Settings) -> RedirectResponse:
+def _redis_down(step: str, exc: Exception, settings: Settings) -> RedirectResponse:
     """/start and /callback are browser navigations, not API calls: a JSON 503 would be a blank
     error page. Back to sign-in instead, with the "try again" reason. Nothing was signed in."""
     GOOGLE_SIGNINS.labels("failure").inc()
@@ -112,7 +111,7 @@ async def google_start(
         await redis.set(
             STATE_PREFIX + state, json.dumps({"verifier": pkce.verifier, "nonce": nonce}), ex=STATE_TTL_SECONDS
         )
-    except RedisError as exc:
+    except REDIS_OUTAGE_ERRORS as exc:
         return _redis_down("start", exc, settings)
     response = RedirectResponse(
         google.authorization_url(state, nonce, pkce.challenge), status_code=status.HTTP_302_FOUND
@@ -134,7 +133,7 @@ async def google_callback(
     """Google sends the browser back here: sign in, or start the profile step for a new person."""
     try:
         return await _callback(request, db, redis, google, code, state, error)
-    except RedisError as exc:
+    except REDIS_OUTAGE_ERRORS as exc:
         return _redis_down("callback", exc, request.app.state.settings)
 
 
