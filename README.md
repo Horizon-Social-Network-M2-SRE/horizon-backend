@@ -97,12 +97,20 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
 `PATCH /users/me` deletes the key, so the next read sees the edit. Unknown ids are not cached.
-Metric: `users_profile_cache_total{result="hit|miss|error"}`. Editing the name also updates `searchName`.
+Metric: `users_profile_cache_total{result="hit|miss|error"}`. Editing the name also updates `searchName` and `searchKeys`.
 A cache error (Redis slow, or full) is logged and counted as `error`, and the request goes on
 without the cache; an entry that could not be deleted after an edit expires within the TTL.
 If Redis cannot be reached at all, protected routes answer **503** with `Retry-After: 5`: sessions
 and sign-outs live in Redis, so a token is never accepted unchecked. `avatarUrl` accepts only
 `http`/`https` URLs with a host.
+
+**Search keys (S2-03, #28).** Each account stores `searchKeys`: its name lowercased, without accents
+and with spaces collapsed (`normalize_name`), from each word start: *Sara Ben-Ali* →
+`["sara ben-ali", "ben-ali", "ali"]`. A search is an anchored `^prefix` match on that multikey
+field (index `search_keys`), so `sa`, `ben` and `ali` all find the account without a collection scan.
+`searchName` (`"sara ben-ali"`) stays as the sort order. Both are written by `search_fields()` at
+register (password and Google) and on a name edit. Accounts created before the field existed get it
+at startup, after the indexes (`fill_search_keys`, idempotent, best effort).
 
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
 
