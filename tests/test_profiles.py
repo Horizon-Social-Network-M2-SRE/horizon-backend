@@ -2,7 +2,10 @@
 
 import pytest
 from bson import ObjectId
+from redis.exceptions import ResponseError as RedisResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app.core.redis import create_redis
 from app.users.profiles import PROFILE_CACHE_TTL_SECONDS, cache_key
 from app.users.store import USERS
 
@@ -49,6 +52,44 @@ def _db(client):
 
 def _call(client, fn, *args):
     return client.portal.call(fn, *args)
+
+
+class _FailingCache:
+    """The real Redis, except that the profile cache commands fail (timeout, or OOM on writes
+    when Redis is full). Sessions (auth) keep working, so only the cache is affected."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    async def get(self, *args, **kwargs):
+        raise RedisTimeoutError("Timeout reading from socket")
+
+    async def set(self, *args, **kwargs):
+        raise RedisResponseError("OOM command not allowed when used memory > 'maxmemory'.")
+
+    async def delete(self, *args, **kwargs):
+        raise RedisTimeoutError("Timeout reading from socket")
+
+
+@pytest.fixture
+def cache_failing(services_client):
+    real = services_client.app.state.redis
+    services_client.app.state.redis = _FailingCache(real)
+    yield
+    services_client.app.state.redis = real
+
+
+@pytest.fixture
+def redis_down(services_client):
+    """Points the app at a Redis that refuses connections, then puts the real one back."""
+    real = services_client.app.state.redis
+    services_client.app.state.redis = create_redis("redis://127.0.0.1:1/0")
+    yield
+    services_client.portal.call(services_client.app.state.redis.aclose)
+    services_client.app.state.redis = real
 
 
 def _count(client, result):
@@ -234,3 +275,95 @@ def test_a_teacher_edits_the_speciality(services_client, alan):
     assert response.status_code == 200
     assert response.json()["speciality"] == "Computability"
     assert services_client.patch("/users/me", json={"major": "Maths"}, headers=headers).status_code == 422
+
+
+# ---------- cache errors: the cache is skipped, profiles still work ----------
+
+
+def test_me_still_answers_when_the_cache_fails(services_client, ada, cache_failing):
+    user_id, headers = ada
+    errors = _count(services_client, "error")
+    response = services_client.get("/users/me", headers=headers)
+    assert response.status_code == 200
+    assert (response.json()["id"], response.json()["email"]) == (user_id, "ada@example.com")
+    assert _count(services_client, "error") - errors == 2  # cache read, then cache write
+
+
+def test_public_profile_still_answers_when_the_cache_fails(services_client, ada, alan, cache_failing):
+    alan_id, _ = alan
+    _, headers = ada
+    response = services_client.get(f"/users/{alan_id}", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["speciality"] == "Cryptography"
+    assert "email" not in response.json()
+
+
+def test_unknown_user_is_still_404_when_the_cache_fails(services_client, ada, cache_failing):
+    _, headers = ada
+    assert services_client.get(f"/users/{ObjectId()}", headers=headers).status_code == 404
+
+
+def test_edit_is_saved_when_the_cache_fails(services_client, ada, cache_failing):
+    user_id, headers = ada
+    errors = _count(services_client, "error")
+    response = services_client.patch("/users/me", json={"major": "Data Science"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["major"] == "Data Science"
+    doc = _call(services_client, _db(services_client).find_one, {"_id": ObjectId(user_id)})
+    assert doc["major"] == "Data Science"
+    assert _count(services_client, "error") - errors == 1  # invalidation
+
+
+def test_cache_error_series_is_exported_from_the_start(services_client):
+    assert _count(services_client, "error") >= 0
+
+
+@pytest.mark.parametrize(("method", "path"), [("GET", "/users/me"), ("PATCH", "/users/me")])
+def test_redis_down_is_a_503_not_a_500(services_client, ada, redis_down, method, path):
+    """Sessions live in Redis: without it the token cannot be checked, so the request is
+    refused (a signed-out token must not work again), with a 503 the client can retry."""
+    _, headers = ada
+    response = services_client.request(method, path, json={}, headers=headers)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Session check unavailable, try again shortly"}
+    assert response.headers["retry-after"] == "5"
+
+
+# ---------- avatarUrl: http(s) links only ----------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "JavaScript:alert(document.cookie)",
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        "ftp://example.com/a.png",
+        "//example.com/a.png",  # no scheme
+        "https://",  # no host
+        "not a url",
+        "https://example.com/" + "a" * 2048,  # too long
+    ],
+)
+def test_avatar_url_must_be_http_or_https(services_client, ada, url):
+    user_id, headers = ada
+    response = services_client.patch("/users/me", json={"avatarUrl": url}, headers=headers)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "avatarUrl"]
+    doc = _call(services_client, _db(services_client).find_one, {"_id": ObjectId(user_id)})
+    assert "avatarUrl" not in doc
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.com/ada.png", "http://cdn.example.com/a.png?size=64", "HTTPS://Example.com/A.png"]
+)
+def test_http_and_https_avatars_are_stored_as_sent(services_client, ada, url):
+    _, headers = ada
+    response = services_client.patch("/users/me", json={"avatarUrl": f"  {url}  "}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["avatarUrl"] == url
+
+
+def test_register_refuses_a_javascript_avatar(services_client):
+    response = services_client.post("/auth/register", json={**STUDENT, "avatarUrl": "javascript:alert(1)"})
+    assert response.status_code == 422
