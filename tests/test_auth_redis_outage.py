@@ -152,8 +152,9 @@ def test_google_callback_goes_back_to_sign_in(services_client, request):
     assert services_client.cookies.get(COOKIE) is None
 
 
-class _PingFails:
-    """Redis that answers everything but PING: stands for Redis dying in the middle of the callback."""
+class _ScanFails:
+    """Redis that answers everything but SCAN: stands for Redis dying in the middle of the callback,
+    when the link starts ending the old sessions (more cases in test_google_link.py)."""
 
     def __init__(self, real):
         self._real = real
@@ -161,8 +162,9 @@ class _PingFails:
     def __getattr__(self, name):
         return getattr(self._real, name)
 
-    async def ping(self):
+    async def scan_iter(self, *args, **kwargs):
         raise RedisConnectionError("Redis went away")
+        yield  # an async generator, like the real one
 
 
 @pytest.mark.usefixtures("google")
@@ -177,7 +179,7 @@ def test_link_by_email_keeps_the_password_when_old_sessions_cannot_be_ended(serv
     state = _start(services_client)
 
     real = services_client.app.state.redis
-    services_client.app.state.redis = _PingFails(real)
+    services_client.app.state.redis = _ScanFails(real)
     try:
         response = services_client.get(
             "/auth/google/callback", params={"code": "existing", "state": state}, follow_redirects=False

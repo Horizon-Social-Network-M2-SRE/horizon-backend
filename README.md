@@ -134,8 +134,13 @@ expired or signed out (try `/auth/refresh` once, then sign in). Logout never ans
 (`app/core/redis.py`), never a 500. It stays fail closed: no token is issued, rotated or accepted.
 Logout answers 503 too and keeps the cookie: a 204 would say "signed out" while the refresh token works
 again once Redis is back, so the client retries. `/auth/google/start` and `/callback` are browser
-navigations: they go back to `/login?error=google_failed` instead; a Google link by email checks Redis
-before it removes the password, so the old sessions can always be ended.
+navigations: they go back to `/login?error=google_failed` instead.
+
+**Google link by email (#34).** The first Google sign-in on an account registered with a password removes
+the password and ends every session opened with it. Sessions are ended before the account changes (a
+Redis error there leaves it unchanged), then again after, with `sessionsRevokePending` set on the account
+in between. If the second pass fails, the flag stays and the next Google sign-in ends the sessions before
+it issues tokens, so no session opened with the password outlives it.
 
 - **`JWT_SECRET` is required** (32+ characters); the app refuses to start without it. Never commit it:
   set it in `.env` locally, in Compose, and in the Kubernetes Secret.
