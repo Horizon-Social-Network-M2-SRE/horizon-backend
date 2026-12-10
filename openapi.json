@@ -170,6 +170,16 @@
               }
             }
           },
+          "401": {
+            "description": "Incorrect email or password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -201,6 +211,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Refresh cookie missing, unknown, already used or expired: sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -211,7 +231,7 @@
           "auth"
         ],
         "summary": "Logout",
-        "description": "End the session: its refresh token stops working and its access tokens are refused.\n\nThe session is found from the access token, or, only when that is missing or no longer\nvalid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).\nAlways clears the cookie and answers 204, so signing out twice is harmless.",
+        "description": "End the session: its refresh token stops working and its access tokens are refused.\n\nThe session is found from the access token, or, only when that is missing or no longer\nvalid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).\nAlways clears the cookie and answers 204, so signing out twice is harmless: never a 401.",
         "operationId": "logout_auth_logout_post",
         "responses": {
           "204": {
@@ -231,6 +251,7 @@
           "auth"
         ],
         "summary": "Me",
+        "description": "The id of the signed-in account. 401 when the access token is missing, invalid, expired\nor signed out.",
         "operationId": "me_auth_me_get",
         "responses": {
           "200": {
@@ -239,6 +260,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
