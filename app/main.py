@@ -8,7 +8,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import create_mongo_client
 from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
-from app.core.redis import create_redis
+from app.core.redis import create_redis, install_redis_error_handler
 from app.modules import MODULE_ROUTERS
 from app.users.store import ensure_user_indexes_at_startup
 
@@ -50,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     for router in MODULE_ROUTERS:
         app.include_router(router)
+    install_redis_error_handler(app)
     setup_metrics(app)
     return app
 

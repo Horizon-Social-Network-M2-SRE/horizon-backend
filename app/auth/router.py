@@ -9,7 +9,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 from redis.asyncio import Redis
 
-from app.auth.deps import CurrentUser, optional_bearer_token
+from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser, optional_bearer_token
 from app.auth.metrics import LOGINS, REFRESHES, REGISTRATIONS
 from app.auth.schemas import RegisterRequest
 from app.auth.security import hash_password, verify_password
@@ -106,7 +106,10 @@ async def register(
 @router.post(
     "/login",
     response_model=TokenResponse,
-    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Incorrect email or password"}},
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Incorrect email or password"},
+        **REDIS_UNAVAILABLE,
+    },
 )
 async def login(
     request: Request,
@@ -140,7 +143,8 @@ async def login(
         status.HTTP_401_UNAUTHORIZED: {
             "model": ErrorResponse,
             "description": "Refresh cookie missing, unknown, already used or expired: sign in again",
-        }
+        },
+        **REDIS_UNAVAILABLE,
     },
 )
 async def refresh(
@@ -160,7 +164,7 @@ async def refresh(
     return _token_response(response, pair, settings)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, responses=REDIS_UNAVAILABLE)
 async def logout(
     request: Request,
     token: Annotated[str | None, Depends(optional_bearer_token)],
@@ -170,7 +174,11 @@ async def logout(
 
     The session is found from the access token, or, only when that is missing or no longer
     valid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).
-    Always clears the cookie and answers 204, so signing out twice is harmless: never a 401.
+    Clears the cookie and answers 204, so signing out twice is harmless: never a 401.
+
+    If Redis is down the session cannot be ended: 503 with Retry-After, and the cookie is kept,
+    so the retry can still find and end the session. A 204 would tell the user they are signed
+    out while their refresh token works again as soon as Redis is back.
     """
     settings = request.app.state.settings
     claims = None
@@ -195,10 +203,7 @@ async def logout(
     response_model=Me,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {
-            "model": ErrorResponse,
-            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
-        },
+        **REDIS_UNAVAILABLE,
     },
 )
 async def me(claims: CurrentUser) -> Me:

@@ -21,7 +21,9 @@ from fastapi.responses import RedirectResponse
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
+from app.auth.deps import REDIS_UNAVAILABLE
 from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
 from app.auth.metrics import GOOGLE_SIGNINS
 from app.auth.router import TokenResponse, _token_response
@@ -75,6 +77,14 @@ def _clear_cookie(response: Response, name: str, settings: Settings) -> None:
     )
 
 
+def _redis_down(step: str, exc: RedisError, settings: Settings) -> RedirectResponse:
+    """/start and /callback are browser navigations, not API calls: a JSON 503 would be a blank
+    error page. Back to sign-in instead, with the "try again" reason. Nothing was signed in."""
+    GOOGLE_SIGNINS.labels("failure").inc()
+    logger.warning("google %s: Redis unavailable, back to sign-in: %r", step, exc)
+    return _back_to_login("failed", settings)
+
+
 def _back_to_login(reason: str, settings: Settings) -> RedirectResponse:
     response = RedirectResponse(f"/login?error=google_{reason}", status_code=status.HTTP_303_SEE_OTHER)
     _clear_cookie(response, STATE_COOKIE, settings)
@@ -98,7 +108,12 @@ async def google_start(
     if google is None:
         return _back_to_login("unavailable", settings)
     state, nonce, pkce = secrets.token_urlsafe(32), secrets.token_urlsafe(32), Pkce.new()
-    await redis.set(STATE_PREFIX + state, json.dumps({"verifier": pkce.verifier, "nonce": nonce}), ex=STATE_TTL_SECONDS)
+    try:
+        await redis.set(
+            STATE_PREFIX + state, json.dumps({"verifier": pkce.verifier, "nonce": nonce}), ex=STATE_TTL_SECONDS
+        )
+    except RedisError as exc:
+        return _redis_down("start", exc, settings)
     response = RedirectResponse(
         google.authorization_url(state, nonce, pkce.challenge), status_code=status.HTTP_302_FOUND
     )
@@ -117,6 +132,21 @@ async def google_callback(
     error: str | None = None,
 ) -> Response:
     """Google sends the browser back here: sign in, or start the profile step for a new person."""
+    try:
+        return await _callback(request, db, redis, google, code, state, error)
+    except RedisError as exc:
+        return _redis_down("callback", exc, request.app.state.settings)
+
+
+async def _callback(
+    request: Request,
+    db: AsyncDatabase,
+    redis: Redis,
+    google: GoogleOAuth | None,
+    code: str | None,
+    state: str | None,
+    error: str | None,
+) -> Response:
     settings: Settings = request.app.state.settings
     if google is None:
         return _back_to_login("unavailable", settings)
@@ -153,6 +183,9 @@ async def google_callback(
             # Same email, now proven by Google: the Google account owns it from here on. Register does
             # not verify emails, so whoever set a password on this address may not be its owner:
             # drop the password and end every open session, then sign the Google owner in.
+            # Redis is checked first: the password must never be dropped while the old sessions
+            # cannot be ended (they would keep working once Redis is back).
+            await redis.ping()
             await db[USERS].update_one(
                 {"_id": user["_id"]}, {"$set": {"googleSub": identity.sub}, "$unset": {"passwordHash": ""}}
             )
@@ -183,7 +216,8 @@ async def _pending(request: Request, redis: Redis) -> GoogleIdentity | None:
 
 
 _NO_PENDING: dict[int | str, dict[str, Any]] = {
-    status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "No Google sign-up in progress (expired)"}
+    status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "No Google sign-up in progress (expired)"},
+    **REDIS_UNAVAILABLE,
 }
 
 
