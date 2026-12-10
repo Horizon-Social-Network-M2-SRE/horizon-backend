@@ -55,6 +55,54 @@ UserPublic = Annotated[StudentPublic | StaffPublic | TeacherPublic, Field(discri
 UserMe = Annotated[StudentMe | StaffMe | TeacherMe, Field(discriminator="user_type")]
 
 
+ConnectionState = Literal["none", "pending_sent", "pending_received", "connected"]
+
+
+class _ResultBase(BaseModel):
+    """One search result: what a result row shows (no email, no bio), and the caller's link with them."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: ObjectIdStr
+    first_name: str
+    last_name: str
+    avatar_url: str | None = None
+    connection: ConnectionState = Field(
+        description="From the caller's point of view: pending_sent (the caller asked), pending_received "
+        "(they asked the caller), connected, or none (never asked, or rejected)"
+    )
+
+
+class StudentResult(_ResultBase):
+    user_type: Literal[UserType.STUDENT]
+    major: str
+
+
+class StaffResult(_ResultBase):
+    user_type: Literal[UserType.STAFF]
+    admin_role: str
+
+
+class TeacherResult(_ResultBase):
+    user_type: Literal[UserType.TEACHER]
+    speciality: str
+
+
+UserSearchResult = Annotated[StudentResult | StaffResult | TeacherResult, Field(discriminator="user_type")]
+
+
+class SearchPage(BaseModel):
+    """Body of ``GET /users``: one page of results. ``nextCursor`` is null on the last page."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    items: list[UserSearchResult]
+    next_cursor: str | None = Field(
+        description="Pass it as `cursor` to get the next page; null when there is none",
+        examples=["eyJuIjoic2FyYSBiZW4gYWxpIiwiaSI6IjZiMGI4ZTRjOTBmMDM2NjQ1ZGMzMWU0NyJ9"],
+    )
+
+
 class ProfileUpdate(BaseModel):
     """Body of ``PATCH /users/me``: only the fields sent change.
 

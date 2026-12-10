@@ -1,16 +1,20 @@
-"""users module: the caller's own account and other users' public profiles."""
+"""users module: the caller's own account, other users' public profiles, and user search."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pymongo.asynchronous.database import AsyncDatabase
 from redis.asyncio import Redis
 
 from app.auth.deps import CurrentUser
 from app.core.db import get_db
 from app.core.redis import get_redis
+from app.models.profile import UserType
+from app.users.metrics import SEARCHES
 from app.users.profiles import FieldNotForUserType, ProfileNotFound, load_me, load_public, update_profile
-from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, UserMe, UserPublic
+from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, SearchPage, UserMe, UserPublic
+from app.users.search import InvalidCursor, search_users
+from app.users.store import normalize_name
 
 router = APIRouter(
     prefix="/users",
@@ -32,6 +36,59 @@ _NO_ACCOUNT = {status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description"
 
 def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+
+def _invalid_query(field: str, message: str) -> HTTPException:
+    """Same shape as FastAPI's own 422, so the client reads every validation error the same way."""
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=[{"type": "value_error", "loc": ["query", field], "msg": message}],
+    )
+
+
+@router.get(
+    "",
+    response_model=SearchPage,
+    responses={
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over "
+            "50 characters; unknown type; limit outside 1..50; cursor not from a previous page"
+        }
+    },
+)
+async def search(
+    claims: CurrentUser,
+    db: Db,
+    q: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=50,
+            description="Name or start of a word of the name, case and accent insensitive",
+            examples=["ben al"],
+        ),
+    ],
+    user_type: Annotated[UserType | None, Query(alias="type", description="Only this user type")] = None,
+    limit: Annotated[int, Query(ge=1, le=50, description="Results per page")] = 20,
+    cursor: Annotated[
+        str | None, Query(max_length=200, description="nextCursor of the previous page, for the next one")
+    ] = None,
+) -> SearchPage:
+    """Search users by name, optionally by type, one page at a time (sorted by name).
+
+    A word start matches: `sa`, `ben` and `ben al` all find *Sara Ben-Ali*. The caller is never
+    in the results, and an empty result is a 200 with no items. Each result says how the caller is
+    linked with that person (`connection`)."""
+    text = normalize_name(q)
+    if not text:
+        raise _invalid_query("q", "q must contain something other than spaces, hyphens and apostrophes")
+    try:
+        page = await search_users(db, claims.user_id, text, user_type, limit, cursor)
+    except InvalidCursor:
+        raise _invalid_query("cursor", "cursor is not valid, start again without it")
+    if cursor is None:  # counted once per search, not once per page
+        SEARCHES.labels("results" if page.items else "empty").inc()
+    return page
 
 
 @router.get("/me", response_model=UserMe, responses=_NO_ACCOUNT)

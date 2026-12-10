@@ -565,6 +565,125 @@
         }
       }
     },
+    "/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Search",
+        "description": "Search users by name, optionally by type, one page at a time (sorted by name).\n\nA word start matches: `sa`, `ben` and `ben al` all find *Sara Ben-Ali*. The caller is never\nin the results, and an empty result is a 200 with no items. Each result says how the caller is\nlinked with that person (`connection`).",
+        "operationId": "search_users_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50,
+              "description": "Name or start of a word of the name, case and accent insensitive",
+              "examples": [
+                "ben al"
+              ],
+              "title": "Q"
+            },
+            "description": "Name or start of a word of the name, case and accent insensitive"
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UserType"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this user type",
+              "title": "Type"
+            },
+            "description": "Only this user type"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "description": "Results per page",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Results per page"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "nextCursor of the previous page, for the next one",
+              "title": "Cursor"
+            },
+            "description": "nextCursor of the previous page, for the next one"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over 50 characters; unknown type; limit outside 1..50; cursor not from a previous page"
+          }
+        }
+      }
+    },
     "/users/me": {
       "get": {
         "tags": [
@@ -1077,6 +1196,57 @@
           }
         ]
       },
+      "SearchPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/StudentResult"
+                },
+                {
+                  "$ref": "#/components/schemas/StaffResult"
+                },
+                {
+                  "$ref": "#/components/schemas/TeacherResult"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "userType",
+                "mapping": {
+                  "staff": "#/components/schemas/StaffResult",
+                  "student": "#/components/schemas/StudentResult",
+                  "teacher": "#/components/schemas/TeacherResult"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor",
+            "description": "Pass it as `cursor` to get the next page; null when there is none",
+            "examples": [
+              "eyJuIjoic2FyYSBiZW4gYWxpIiwiaSI6IjZiMGI4ZTRjOTBmMDM2NjQ1ZGMzMWU0NyJ9"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "title": "SearchPage",
+        "description": "Body of ``GET /users``: one page of results. ``nextCursor`` is null on the last page."
+      },
       "StaffGoogleSignup": {
         "properties": {
           "firstName": {
@@ -1314,6 +1484,67 @@
           "password"
         ],
         "title": "StaffRegister"
+      },
+      "StaffResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "firstName": {
+            "type": "string",
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "title": "Lastname"
+          },
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatarurl"
+          },
+          "connection": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending_sent",
+              "pending_received",
+              "connected"
+            ],
+            "title": "Connection",
+            "description": "From the caller's point of view: pending_sent (the caller asked), pending_received (they asked the caller), connected, or none (never asked, or rejected)"
+          },
+          "userType": {
+            "type": "string",
+            "const": "staff",
+            "title": "Usertype"
+          },
+          "adminRole": {
+            "type": "string",
+            "title": "Adminrole"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "firstName",
+          "lastName",
+          "connection",
+          "userType",
+          "adminRole"
+        ],
+        "title": "StaffResult"
       },
       "StudentGoogleSignup": {
         "properties": {
@@ -1553,6 +1784,67 @@
         ],
         "title": "StudentRegister"
       },
+      "StudentResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "firstName": {
+            "type": "string",
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "title": "Lastname"
+          },
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatarurl"
+          },
+          "connection": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending_sent",
+              "pending_received",
+              "connected"
+            ],
+            "title": "Connection",
+            "description": "From the caller's point of view: pending_sent (the caller asked), pending_received (they asked the caller), connected, or none (never asked, or rejected)"
+          },
+          "userType": {
+            "type": "string",
+            "const": "student",
+            "title": "Usertype"
+          },
+          "major": {
+            "type": "string",
+            "title": "Major"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "firstName",
+          "lastName",
+          "connection",
+          "userType",
+          "major"
+        ],
+        "title": "StudentResult"
+      },
       "TeacherGoogleSignup": {
         "properties": {
           "firstName": {
@@ -1791,6 +2083,67 @@
         ],
         "title": "TeacherRegister"
       },
+      "TeacherResult": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "firstName": {
+            "type": "string",
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "title": "Lastname"
+          },
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatarurl"
+          },
+          "connection": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending_sent",
+              "pending_received",
+              "connected"
+            ],
+            "title": "Connection",
+            "description": "From the caller's point of view: pending_sent (the caller asked), pending_received (they asked the caller), connected, or none (never asked, or rejected)"
+          },
+          "userType": {
+            "type": "string",
+            "const": "teacher",
+            "title": "Usertype"
+          },
+          "speciality": {
+            "type": "string",
+            "title": "Speciality"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "firstName",
+          "lastName",
+          "connection",
+          "userType",
+          "speciality"
+        ],
+        "title": "TeacherResult"
+      },
       "TokenResponse": {
         "properties": {
           "access_token": {
@@ -1815,6 +2168,15 @@
         ],
         "title": "TokenResponse",
         "description": "The refresh token is never in the body: it travels only in an httpOnly cookie."
+      },
+      "UserType": {
+        "type": "string",
+        "enum": [
+          "student",
+          "staff",
+          "teacher"
+        ],
+        "title": "UserType"
       },
       "ValidationError": {
         "properties": {
