@@ -85,6 +85,7 @@ def test_new_horizon_account_signs_up_with_a_role(services_client, google):
     [user] = _users(services_client)
     assert user["email"] == NEW.email and user["googleSub"] == "g-new" and user["speciality"] == "Networks"
     assert "passwordHash" not in user
+    assert user["searchKeys"] == ["nour saidi", "saidi"]  # found by search like a password account
     # The pending sign-up is single-use.
     assert services_client.get("/auth/google/signup").status_code == 404
 
