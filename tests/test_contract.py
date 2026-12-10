@@ -110,3 +110,8 @@ def test_me_answers_the_documented_401(client, headers):
     response = client.get("/auth/me", headers=headers)
     assert response.status_code == 401
     assert set(response.json()) == {"detail"}
+
+
+def test_me_documents_the_503_of_the_session_check():
+    responses = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]["/auth/me"]["get"]["responses"]
+    assert responses["503"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
