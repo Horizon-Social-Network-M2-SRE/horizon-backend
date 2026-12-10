@@ -103,7 +103,11 @@ async def register(
     return _USER_ME.validate_python({**doc, "id": str(result.inserted_id)})
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Incorrect email or password"}},
+)
 async def login(
     request: Request,
     response: Response,
@@ -129,7 +133,16 @@ async def login(
     return _token_response(response, pair, settings)
 
 
-@router.post("/refresh", response_model=TokenResponse)
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "model": ErrorResponse,
+            "description": "Refresh cookie missing, unknown, already used or expired: sign in again",
+        }
+    },
+)
 async def refresh(
     request: Request,
     response: Response,
@@ -157,7 +170,7 @@ async def logout(
 
     The session is found from the access token, or, only when that is missing or no longer
     valid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).
-    Always clears the cookie and answers 204, so signing out twice is harmless.
+    Always clears the cookie and answers 204, so signing out twice is harmless: never a 401.
     """
     settings = request.app.state.settings
     claims = None
@@ -177,6 +190,12 @@ async def logout(
     return response
 
 
-@router.get("/me", response_model=Me)
+@router.get(
+    "/me",
+    response_model=Me,
+    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"}},
+)
 async def me(claims: CurrentUser) -> Me:
+    """The id of the signed-in account. 401 when the access token is missing, invalid, expired
+    or signed out."""
     return Me(id=claims.user_id)
