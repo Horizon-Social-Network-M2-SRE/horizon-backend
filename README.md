@@ -93,6 +93,7 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `GET /users/me` | `UserMe`: the caller's account, with the email | 404 if the account no longer exists |
 | `PATCH /users/me` | `ProfileUpdate` (only the fields sent change) → `UserMe` | 422 for `email`, `userType`, an unknown field, a null required field, or the type-specific field of another type |
 | `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown |
+| `GET /users?q&type&limit&cursor` | `SearchPage`: `{items, nextCursor}`, each item a profile without email or bio, plus `connection` | 422 for an empty or 50+ character `q`, an unknown `type`, `limit` outside 1..50, or a cursor not made by the API |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -179,9 +180,11 @@ navigations: they go back to `/login?error=google_failed` instead.
 
 **Google link by email (#34).** The first Google sign-in on an account registered with a password removes
 the password and ends every session opened with it. Sessions are ended before the account changes (a
-Redis error there leaves it unchanged), then again after, with `sessionsRevokePending` set on the account
-in between. If the second pass fails, the flag stays and the next Google sign-in ends the sessions before
-it issues tokens, so no session opened with the password outlives it.
+Redis error there leaves the password and `googleSub` unchanged, though some sessions may already be
+ended), then again after, with `sessionsRevokePending` set on the account in between. If the second pass
+fails, the flag stays and the next Google sign-in ends the sessions before it issues tokens. Known limits:
+until that next sign-in, a session opened between the two passes keeps working; and a password login
+already past the password check when the account changes is not caught.
 
 - **`JWT_SECRET` is required** (32+ characters); the app refuses to start without it. Never commit it:
   set it in `.env` locally, in Compose, and in the Kubernetes Secret.
