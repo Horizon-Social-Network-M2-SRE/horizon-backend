@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.models.profile import NonEmptyStr, UserType
+from app.models.profile import HttpUrlStr, NonEmptyStr, UserType
 
 ObjectIdStr = Annotated[str, Field(pattern=r"^[0-9a-f]{24}$", examples=["6b0b8e4c90f036645dc31e47"])]
 
@@ -74,7 +74,7 @@ class ProfileUpdate(BaseModel):
     first_name: NonEmptyStr | None = None
     last_name: NonEmptyStr | None = None
     bio: Annotated[str, StringConstraints(max_length=500)] | None = None
-    avatar_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    avatar_url: HttpUrlStr | None = None
     major: NonEmptyStr | None = None
     admin_role: NonEmptyStr | None = None
     speciality: NonEmptyStr | None = None
