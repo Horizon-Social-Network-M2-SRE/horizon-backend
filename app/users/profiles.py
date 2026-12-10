@@ -21,7 +21,7 @@ from redis.exceptions import RedisError
 
 from app.users.metrics import PROFILE_CACHE
 from app.users.schemas import ProfileUpdate, UserMe, UserPublic
-from app.users.store import USERS
+from app.users.store import USERS, search_fields
 
 PROFILE_CACHE_TTL_SECONDS = 300
 
@@ -122,8 +122,8 @@ async def update_profile(db: AsyncDatabase, redis: Redis, user_id: str, update: 
         if "firstName" in to_set or "lastName" in to_set:
             first = to_set.get("firstName", current["firstName"])
             last = to_set.get("lastName", current["lastName"])
-            to_set["searchName"] = f"{first} {last}".lower()  # same rule as register
-            # Only if the name is still the one read above, so searchName never mixes two edits.
+            to_set |= search_fields(first, last)  # same rule as register
+            # Only if the name is still the one read above, so the search fields never mix two edits.
             query |= {"firstName": current["firstName"], "lastName": current["lastName"]}
         if not to_set and not to_unset:
             return _to_me(current)

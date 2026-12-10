@@ -23,6 +23,7 @@ async def lifespan(app: FastAPI):
     app.state.redis = redis
     app.state.user_indexes_ready = False
     indexes = asyncio.create_task(ensure_user_indexes_at_startup(app))
+    app.state.users_startup_task = indexes  # awaited by tests that must not race it
     try:
         yield
     finally:
