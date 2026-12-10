@@ -120,6 +120,18 @@ before S2-03, and all accounts after a rule change. **Changing `normalize_name` 
 means bumping `SEARCH_VERSION`**, nothing else. The fill is idempotent and best effort; an account with
 a missing name part is indexed on the part it has and logged.
 
+**Search route (S2-03, #28).** `GET /users?q=ben al&type=teacher&limit=20` normalizes `q` like the
+stored names and matches it as an escaped, anchored `^prefix` on `searchKeys` (`.*` is searched as those
+two characters, never run). A `q` left empty by normalization (`"-"`, spaces) is a 422. Results are
+sorted by `searchName` then `_id`; `nextCursor` is the position of the last item (keyset, base64 JSON),
+so "show more" never skips or repeats someone when accounts are added between pages, and it is `null` on
+the last page. The caller is never a result, and an empty result is `200 {"items": [], "nextCursor": null}`.
+`connection` is the caller's link with each person (`none`, `pending_sent`, `pending_received`,
+`connected`; `rejected` reads as `none`), read for the whole page in one `$in` on `pairKey`. An account
+with an incomplete profile is skipped and logged rather than failing the search.
+Metric: `users_search_total{result="results|empty"}`, counted once per search (not per page); latency is
+`http_request_duration_seconds{route="/users"}`.
+
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
 
 ## Connections
