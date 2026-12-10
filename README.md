@@ -157,6 +157,10 @@ expired or signed out (try `/auth/refresh` once, then sign in). Logout never ans
 (login, refresh, logout, `/auth/me`, `/users/*`, `GET|POST /auth/google/signup`) answers **503**
 `{"detail": "Session check unavailable, try again shortly"}` with `Retry-After: 5`, from one shared handler
 (`app/core/redis.py`), never a 500. It stays fail closed: no token is issued, rotated or accepted.
+Only errors that mean Redis cannot serve right now are a 503 (`REDIS_OUTAGE_ERRORS`, #36): unreachable,
+timed out, still loading (`LOADING`), a read-only replica (`READONLY`) or full (`OOM`). Any other Redis
+error (`WRONGTYPE`, a script error) is a bug in our code and answers a plain 500, so the client does not
+retry it and the alert does not point at Redis.
 Logout answers 503 too and keeps the cookie: a 204 would say "signed out" while the refresh token works
 again once Redis is back, so the client retries. `/auth/google/start` and `/callback` are browser
 navigations: they go back to `/login?error=google_failed` instead.
