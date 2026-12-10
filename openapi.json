@@ -180,6 +180,16 @@
               }
             }
           },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -221,6 +231,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -231,11 +251,21 @@
           "auth"
         ],
         "summary": "Logout",
-        "description": "End the session: its refresh token stops working and its access tokens are refused.\n\nThe session is found from the access token, or, only when that is missing or no longer\nvalid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).\nAlways clears the cookie and answers 204, so signing out twice is harmless: never a 401.",
+        "description": "End the session: its refresh token stops working and its access tokens are refused.\n\nThe session is found from the access token, or, only when that is missing or no longer\nvalid, from the refresh token cookie (a user coming back after 15 minutes can still sign out).\nClears the cookie and answers 204, so signing out twice is harmless: never a 401.\n\nIf Redis is down the session cannot be ended: 503 with Retry-After, and the cookie is kept,\nso the retry can still find and end the session. A 204 would tell the user they are signed\nout while their refresh token works again as soon as Redis is back.",
         "operationId": "logout_auth_logout_post",
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -432,6 +462,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -484,6 +524,16 @@
           },
           "404": {
             "description": "No Google sign-up in progress (expired)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
             "content": {
               "application/json": {
                 "schema": {

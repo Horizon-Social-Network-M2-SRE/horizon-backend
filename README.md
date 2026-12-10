@@ -128,7 +128,14 @@ Errors (all `{"detail": "..."}`, documented in `openapi.json`): login answers **
 password; refresh answers **401** when the cookie is missing, unknown, already used or expired (sign in
 again); `/auth/me` and the `/users/*` routes answer **401** when the access token is missing, invalid,
 expired or signed out (try `/auth/refresh` once, then sign in). Logout never answers 401.
-`/auth/me` and `/users/*` answer **503** with `Retry-After` when Redis is down (see the profile cache paragraph above).
+**Redis down (#25).** Sessions, refresh tokens and sign-outs live in Redis, so every route that needs it
+(login, refresh, logout, `/auth/me`, `/users/*`, `GET|POST /auth/google/signup`) answers **503**
+`{"detail": "Session check unavailable, try again shortly"}` with `Retry-After: 5`, from one shared handler
+(`app/core/redis.py`), never a 500. It stays fail closed: no token is issued, rotated or accepted.
+Logout answers 503 too and keeps the cookie: a 204 would say "signed out" while the refresh token works
+again once Redis is back, so the client retries. `/auth/google/start` and `/callback` are browser
+navigations: they go back to `/login?error=google_failed` instead; a Google link by email checks Redis
+before it removes the password, so the old sessions can always be ended.
 
 - **`JWT_SECRET` is required** (32+ characters); the app refuses to start without it. Never commit it:
   set it in `.env` locally, in Compose, and in the Kubernetes Secret.
