@@ -16,6 +16,7 @@ import secrets
 from dataclasses import asdict
 from typing import Annotated, Any
 
+from bson import ObjectId
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pymongo.asynchronous.database import AsyncDatabase
@@ -46,6 +47,8 @@ STATE_COOKIE = "google_state"
 SIGNUP_COOKIE = "google_signup"
 STATE_TTL_SECONDS = 10 * 60
 SIGNUP_TTL_SECONDS = 15 * 60
+# Set while the sessions opened with a removed password may not all be ended yet (see _link_by_email).
+REVOKE_PENDING = "sessionsRevokePending"
 
 
 def get_google(request: Request) -> GoogleOAuth | None:
@@ -173,24 +176,19 @@ async def _callback(
         logger.warning("google sign-in failed: %s", exc)
         return _back_to_login("failed", settings)
 
-    user = await db[USERS].find_one({"googleSub": identity.sub}, {"_id": 1})
+    user = await db[USERS].find_one({"googleSub": identity.sub}, {"_id": 1, REVOKE_PENDING: 1})
+    if user is not None and user.get(REVOKE_PENDING):
+        # An earlier link removed the password but could not end every old session: finish it
+        # before signing the owner in (a Redis error here sends them back to sign in, still pending).
+        ended = await _end_old_sessions(db, redis, user["_id"])
+        logger.info("google account link finished: %d session(s) ended", ended)
     if user is None:
         user = await db[USERS].find_one({"email": identity.email}, {"_id": 1, "googleSub": 1})
         if user is not None:
             if user.get("googleSub") not in (None, identity.sub):
                 GOOGLE_SIGNINS.labels("failure").inc()
                 return _back_to_login("failed", settings)
-            # Same email, now proven by Google: the Google account owns it from here on. Register does
-            # not verify emails, so whoever set a password on this address may not be its owner:
-            # drop the password and end every open session, then sign the Google owner in.
-            # Redis is checked first: the password must never be dropped while the old sessions
-            # cannot be ended (they would keep working once Redis is back).
-            await redis.ping()
-            await db[USERS].update_one(
-                {"_id": user["_id"]}, {"$set": {"googleSub": identity.sub}, "$unset": {"passwordHash": ""}}
-            )
-            ended = await revoke_user_sessions(redis, str(user["_id"]))
-            logger.info("google account linked by email: password removed, %d session(s) ended", ended)
+            await _link_by_email(db, redis, user["_id"], identity.sub)
 
     if user is not None:
         pair = await issue_tokens(redis, str(user["_id"]), settings)
@@ -207,6 +205,34 @@ async def _callback(
     _clear_cookie(response, STATE_COOKIE, settings)
     GOOGLE_SIGNINS.labels("signup").inc()
     return response
+
+
+async def _link_by_email(db: AsyncDatabase, redis: Redis, user_id: ObjectId, sub: str) -> None:
+    """Same email, now proven by Google: the Google account owns it from here on.
+
+    Register does not verify emails, so whoever set a password on this address may not be its
+    owner: the password is removed and every session opened with it is ended. Ending sessions
+    takes many Redis calls, any of which can fail, so the password is never removed while an old
+    session may outlive it:
+    1. end the sessions first; a Redis error stops here, with the account unchanged;
+    2. remove the password, set ``googleSub`` and the ``sessionsRevokePending`` flag in one update;
+    3. end the sessions again (a password login or refresh may have slipped in between), then
+       clear the flag. If this fails, the flag stays and the next Google sign-in finishes it.
+    """
+    await revoke_user_sessions(redis, str(user_id))
+    await db[USERS].update_one(
+        {"_id": user_id},
+        {"$set": {"googleSub": sub, REVOKE_PENDING: True}, "$unset": {"passwordHash": ""}},
+    )
+    ended = await _end_old_sessions(db, redis, user_id)
+    logger.info("google account linked by email: password removed, %d session(s) ended", ended)
+
+
+async def _end_old_sessions(db: AsyncDatabase, redis: Redis, user_id: ObjectId) -> int:
+    """End every session of the account, then clear ``sessionsRevokePending``."""
+    ended = await revoke_user_sessions(redis, str(user_id))
+    await db[USERS].update_one({"_id": user_id}, {"$unset": {REVOKE_PENDING: ""}})
+    return ended
 
 
 async def _pending(request: Request, redis: Redis) -> GoogleIdentity | None:
