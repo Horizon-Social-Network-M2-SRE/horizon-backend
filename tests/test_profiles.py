@@ -5,7 +5,6 @@ from bson import ObjectId
 from redis.exceptions import ResponseError as RedisResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from app.core.redis import create_redis
 from app.users.profiles import PROFILE_CACHE_TTL_SECONDS, cache_key
 from app.users.store import USERS
 
@@ -79,16 +78,6 @@ def cache_failing(services_client):
     real = services_client.app.state.redis
     services_client.app.state.redis = _FailingCache(real)
     yield
-    services_client.app.state.redis = real
-
-
-@pytest.fixture
-def redis_down(services_client):
-    """Points the app at a Redis that refuses connections, then puts the real one back."""
-    real = services_client.app.state.redis
-    services_client.app.state.redis = create_redis("redis://127.0.0.1:1/0")
-    yield
-    services_client.portal.call(services_client.app.state.redis.aclose)
     services_client.app.state.redis = real
 
 

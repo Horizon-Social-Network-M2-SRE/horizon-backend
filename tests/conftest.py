@@ -9,6 +9,7 @@ os.environ.setdefault("JWT_SECRET", "test-only-secret-" + "x" * 40)
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.core.redis import create_redis
 from app.main import create_app
 
 TEST_MONGODB_URI = os.environ.get("TEST_MONGODB_URI", "mongodb://localhost:27017")
@@ -51,3 +52,13 @@ def services_client(client):
     yield client
     client.portal.call(client.app.state.redis.flushdb)
     client.portal.call(client.app.state.mongo.drop_database, client.app.state.db.name)
+
+
+@pytest.fixture
+def redis_down(services_client):
+    """Points the app at a Redis that refuses connections, then puts the real one back."""
+    real = services_client.app.state.redis
+    services_client.app.state.redis = create_redis("redis://127.0.0.1:1/0")
+    yield
+    services_client.portal.call(services_client.app.state.redis.aclose)
+    services_client.app.state.redis = real
