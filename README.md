@@ -124,6 +124,11 @@ Multi-stage image, runs as uid 10001. CI builds it and checks `/health` answers.
 | `POST /auth/logout`  | bearer token                           | `204`, cookie cleared, session ended, access token refused until it expires |
 | `GET /auth/me`       | bearer token                           | `{"id": ...}`                                                |
 
+Errors (all `{"detail": "..."}`, documented in `openapi.json`): login answers **401** on a wrong email or
+password; refresh answers **401** when the cookie is missing, unknown, already used or expired (sign in
+again); `/auth/me` and the `/users/*` routes answer **401** when the access token is missing, invalid,
+expired or signed out (try `/auth/refresh` once, then sign in). Logout never answers 401.
+
 - **`JWT_SECRET` is required** (32+ characters); the app refuses to start without it. Never commit it:
   set it in `.env` locally, in Compose, and in the Kubernetes Secret.
   Generate one: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
