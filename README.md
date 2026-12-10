@@ -156,7 +156,7 @@ expired or signed out (try `/auth/refresh` once, then sign in). Logout never ans
 **Redis down (#25).** Sessions, refresh tokens and sign-outs live in Redis, so every route that needs it
 (login, refresh, logout, `/auth/me`, `/users/*`, `GET|POST /auth/google/signup`) answers **503**
 `{"detail": "Session check unavailable, try again shortly"}` with `Retry-After: 5`, from one shared handler
-(`app/core/redis.py`), never a 500. It stays fail closed: no token is issued, rotated or accepted.
+(`app/core/redis.py`), never a 500 for an outage. It stays fail closed: no token is issued, rotated or accepted.
 Only errors that mean Redis cannot serve right now are a 503 (`REDIS_OUTAGE_ERRORS`, #36): unreachable,
 timed out, still loading (`LOADING`), a read-only replica (`READONLY`) or full (`OOM`). Any other Redis
 error (`WRONGTYPE`, a script error) is a bug in our code and answers a plain 500, so the client does not
