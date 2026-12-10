@@ -13,7 +13,7 @@ from app.models.profile import UserType
 from app.users.metrics import SEARCHES
 from app.users.profiles import FieldNotForUserType, ProfileNotFound, load_me, load_public, update_profile
 from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, SearchPage, UserMe, UserPublic
-from app.users.search import InvalidCursor, search_users
+from app.users.search import CURSOR_MAX_LENGTH, InvalidCursor, search_users
 from app.users.store import normalize_name
 
 router = APIRouter(
@@ -71,7 +71,7 @@ async def search(
     user_type: Annotated[UserType | None, Query(alias="type", description="Only this user type")] = None,
     limit: Annotated[int, Query(ge=1, le=50, description="Results per page")] = 20,
     cursor: Annotated[
-        str | None, Query(max_length=200, description="nextCursor of the previous page, for the next one")
+        str | None, Query(max_length=CURSOR_MAX_LENGTH, description="nextCursor of the previous page, for the next one")
     ] = None,
 ) -> SearchPage:
     """Search users by name, optionally by type, one page at a time (sorted by name).

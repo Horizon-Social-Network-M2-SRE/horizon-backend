@@ -39,12 +39,21 @@ _FIELDS = {
 }
 
 
+# A cursor holds the last item's whole searchName: up to 201 characters (two 100-character name parts),
+# at most 4 bytes each in UTF-8, plus the id, in base64. 1200 covers every such name. Only names made of
+# compatibility characters that NFKD expands several times (e.g. U+FDFA) can go past it.
+CURSOR_MAX_LENGTH = 1200
+
+
 class InvalidCursor(ValueError):
     """The cursor was not made by this API (or was edited)."""
 
 
 def encode_cursor(search_name: str, user_id: ObjectId) -> str:
-    raw = json.dumps({"n": search_name, "i": str(user_id)}, separators=(",", ":")).encode()
+    # ensure_ascii=False: an accent-free but non-Latin name (Arabic, Chinese) stays 2 to 3 bytes a
+    # character in UTF-8, instead of 6 as a \uXXXX escape.
+    data = {"n": search_name, "i": str(user_id)}
+    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
