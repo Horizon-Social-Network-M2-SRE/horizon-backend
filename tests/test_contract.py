@@ -74,3 +74,39 @@ def test_public_profile_has_no_email():
         assert "email" not in components[name]["properties"]
     for name in ("StudentMe", "StaffMe", "TeacherMe"):
         assert "email" in components[name]["required"]
+
+
+# Auth routes that answer 401 document it, so the web client can handle it (#26).
+AUTH_401 = [("post", "/auth/login"), ("post", "/auth/refresh"), ("get", "/auth/me")]
+
+
+@pytest.mark.parametrize(("method", "path"), AUTH_401)
+def test_auth_401_is_in_the_contract(method, path):
+    paths = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]
+    error = paths[path][method]["responses"]["401"]
+    assert error["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+
+
+def test_logout_never_answers_401():
+    paths = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]
+    assert "401" not in paths["/auth/logout"]["post"]["responses"]
+
+
+def test_login_answers_the_documented_401(services_client):
+    services_client.post("/auth/register", json=STUDENT)
+    response = services_client.post("/auth/login", data={"username": STUDENT["email"], "password": "wrong password"})
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Incorrect email or password"}
+
+
+def test_refresh_without_a_cookie_answers_the_documented_401(client):
+    response = client.post("/auth/refresh")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid refresh token"}
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer not-a-token"}])
+def test_me_answers_the_documented_401(client, headers):
+    response = client.get("/auth/me", headers=headers)
+    assert response.status_code == 401
+    assert set(response.json()) == {"detail"}
