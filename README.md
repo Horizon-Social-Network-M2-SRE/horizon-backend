@@ -106,6 +106,15 @@ and sign-outs live in Redis, so a token is never accepted unchecked. `avatarUrl`
 
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
 
+## Connections
+
+`app/connections/store.py` holds the names search (S2-03) and the connections routes (S2-04, S2-05)
+share: the `connections` collection, `ConnectionStatus` (`pending`, `accepted`, `rejected`) and
+`pair_key(a, b)`, the two account ids sorted and joined with `:`. `pair_key(a, b) == pair_key(b, a)`,
+so a unique index on `pairKey` allows one link per pair in either direction (FR-07). It refuses an id
+that is not an ObjectId and the same account twice. A document: `requesterId`, `addresseeId`,
+`pairKey`, `status`, `createdAt`.
+
 ## Container
 
 ```bash
