@@ -14,8 +14,12 @@ logger = logging.getLogger(__name__)
 
 USERS = "users"
 
-# A word of a name starts after one of these: "ben-ali" and "o'neil" are found by "ali" and "neil".
-_WORD_SEPARATORS = frozenset(" -'’")
+# Hyphens and apostrophes count as spaces, on the stored keys and on the search text alike:
+# "Ben-Ali" and "ben ali" both become "ben ali", whichever way the user types it.
+_SEPARATORS_TO_SPACE = str.maketrans({"-": " ", "'": " ", "’": " "})
+# The rule that built an account's search fields. Bump it whenever normalize_name or search_keys
+# change: the startup fill then rewrites every account built by an older rule (no migration script).
+SEARCH_VERSION = 1
 _FILL_BATCH = 500
 
 
@@ -32,7 +36,7 @@ async def ensure_user_indexes(db: AsyncDatabase) -> None:
 async def ensure_user_indexes_at_startup(app: FastAPI) -> None:
     """Best effort, run in the background from the lifespan so a MongoDB that is not up yet
     never delays startup. On failure, register creates the index on its first call.
-    Then fills ``searchKeys`` for accounts created before the field existed."""
+    Then rebuilds the search fields of accounts built by an older rule (``fill_search_keys``)."""
     try:
         await ensure_user_indexes(app.state.db)
     except Exception as exc:  # noqa: BLE001 - any failure only means register creates it later
@@ -42,51 +46,59 @@ async def ensure_user_indexes_at_startup(app: FastAPI) -> None:
     try:
         filled = await fill_search_keys(app.state.db)
     except Exception as exc:  # noqa: BLE001 - best effort: retried at the next startup
-        logger.warning("searchKeys not filled at startup, retried at the next start: %s", exc)
+        logger.warning("search fields not rebuilt at startup, retried at the next start: %s", exc)
         return
     if filled:
-        logger.info("searchKeys filled for %d existing accounts", filled)
+        logger.info("search fields rebuilt for %d accounts (rule version %d)", filled, SEARCH_VERSION)
 
 
 def normalize_name(text: str) -> str:
-    """Lowercase, accents removed, spaces collapsed: "  Hélène   DUPONT " -> "helene dupont".
+    """Lowercase, accents removed, hyphens and apostrophes made spaces, spaces collapsed:
+    "  Hélène   Ben-Ali " -> "helene ben ali".
 
-    The same rule is applied to the stored keys and to the search text, so both always compare."""
+    The same rule is applied to the stored fields and to the search text, so both always compare."""
     decomposed = unicodedata.normalize("NFKD", text)
     without_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return " ".join(without_accents.casefold().split())
+    return " ".join(without_accents.casefold().translate(_SEPARATORS_TO_SPACE).split())
 
 
 def search_keys(first_name: str, last_name: str) -> list[str]:
-    """The normalized full name from each word start: "Sara Ben-Ali" ->
-    ["sara ben-ali", "ben-ali", "ali"]. A search is a ^prefix match on any of them."""
-    name = normalize_name(f"{first_name} {last_name}")
-    starts = [
-        i for i, c in enumerate(name) if c not in _WORD_SEPARATORS and (i == 0 or name[i - 1] in _WORD_SEPARATORS)
-    ]
-    return list(dict.fromkeys(name[i:] for i in starts))
+    """The normalized full name from each word: "Sara Ben-Ali" -> ["sara ben ali", "ben ali", "ali"].
+    A search is a ^prefix match on any of them."""
+    words = normalize_name(f"{first_name} {last_name}").split()
+    return [" ".join(words[i:]) for i in range(len(words))]
 
 
 def search_fields(first_name: str, last_name: str) -> dict[str, Any]:
-    """The fields derived from the name, written at register and on a name edit."""
+    """The fields derived from the name, written at register, on a name edit and by the fill."""
     return {
-        "searchName": f"{first_name} {last_name}".lower(),  # sort order of the search results
+        # Sort order of the search results, and the keyset cursor: normalized, so "Élodie" sorts
+        # before "Zoé" with MongoDB's plain byte-by-byte string comparison.
+        "searchName": normalize_name(f"{first_name} {last_name}"),
         "searchKeys": search_keys(first_name, last_name),
+        "searchVersion": SEARCH_VERSION,
     }
 
 
 async def fill_search_keys(db: AsyncDatabase) -> int:
-    """Give ``searchKeys`` to accounts created before it existed. Idempotent; returns how many
-    were filled. The name is part of the filter, so an edit made in between is never overwritten."""
+    """(Re)build the search fields of accounts built before ``SEARCH_VERSION``: accounts from
+    before S2-03, and every account after a rule change. Idempotent; returns how many were written.
+
+    The name read is part of each update's filter, so an edit made in between is never overwritten
+    (the edit writes the current fields itself). An account with a missing name part is indexed on
+    the part it has, and logged, rather than stopping the fill at every start."""
     filled = 0
     batch: list[UpdateOne] = []
-    cursor = db[USERS].find({"searchKeys": {"$exists": False}}, {"firstName": 1, "lastName": 1})
+    outdated = {"searchVersion": {"$ne": SEARCH_VERSION}}
+    cursor = db[USERS].find(outdated, {"firstName": 1, "lastName": 1})
     async for doc in cursor:
-        first, last = doc["firstName"], doc["lastName"]
+        first, last = doc.get("firstName"), doc.get("lastName")
+        if not first or not last:
+            logger.warning("account %s has no firstName or lastName, indexed on what it has", doc["_id"])
         batch.append(
             UpdateOne(
-                {"_id": doc["_id"], "firstName": first, "lastName": last, "searchKeys": {"$exists": False}},
-                {"$set": search_fields(first, last)},
+                {"_id": doc["_id"], "firstName": first, "lastName": last, **outdated},
+                {"$set": search_fields(first or "", last or "")},
             )
         )
         if len(batch) == _FILL_BATCH:
