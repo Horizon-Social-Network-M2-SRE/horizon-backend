@@ -4,14 +4,20 @@ The cache holds the caller's view of an account (``UserMe``, with the email) und
 ``profile:<id>`` for ``PROFILE_CACHE_TTL_SECONDS``. ``GET /users/{id}`` reads the same
 entry and drops the email (``UserPublic``). An edit deletes the entry, so the next read
 goes back to MongoDB.
+
+Redis is only a cache: if it is down or slow, reads go to MongoDB and edits still apply
+(counted as ``users_profile_cache_total{result="error"}``). An entry that could not be
+deleted after an edit expires on its own within ``PROFILE_CACHE_TTL_SECONDS``.
 """
 
+import logging
 from typing import Any
 
 from bson import ObjectId
 from pydantic import TypeAdapter
 from pymongo.asynchronous.database import AsyncDatabase
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.users.metrics import PROFILE_CACHE
 from app.users.schemas import ProfileUpdate, UserMe, UserPublic
@@ -27,6 +33,8 @@ TYPE_FIELD = {"student": "major", "staff": "adminRole", "teacher": "speciality"}
 
 # Name changes are retried when another edit changed the name in between (see update_profile).
 _NAME_UPDATE_ATTEMPTS = 3
+
+logger = logging.getLogger(__name__)
 
 
 class ProfileNotFound(Exception):
@@ -56,19 +64,32 @@ def _to_me(doc: dict[str, Any]) -> UserMe:
     return _USER_ME.validate_python({**doc, "id": str(doc["_id"])})
 
 
+def _cache_error(action: str, key: str, exc: RedisError) -> None:
+    PROFILE_CACHE.labels("error").inc()
+    logger.warning("profile cache %s failed for %s, going on without the cache: %r", action, key, exc)
+
+
 async def load_me(db: AsyncDatabase, redis: Redis, user_id: str) -> UserMe:
     """The account with its email, from the cache or MongoDB. Raises ProfileNotFound."""
     key = cache_key(user_id)
-    cached = await redis.get(key)
-    if cached is not None:
-        PROFILE_CACHE.labels("hit").inc()
-        return _USER_ME.validate_json(cached)
-    PROFILE_CACHE.labels("miss").inc()
+    try:
+        cached = await redis.get(key)
+    except RedisError as exc:
+        _cache_error("read", key, exc)  # Redis down: answer from MongoDB, like a miss
+        cached = None
+    else:
+        if cached is not None:
+            PROFILE_CACHE.labels("hit").inc()
+            return _USER_ME.validate_json(cached)
+        PROFILE_CACHE.labels("miss").inc()
     doc = await db[USERS].find_one({"_id": _object_id(user_id)})
     if doc is None:
         raise ProfileNotFound(user_id)  # not cached: an account created later must show at once
     me = _to_me(doc)
-    await redis.set(key, _USER_ME.dump_json(me, by_alias=True), ex=PROFILE_CACHE_TTL_SECONDS)
+    try:
+        await redis.set(key, _USER_ME.dump_json(me, by_alias=True), ex=PROFILE_CACHE_TTL_SECONDS)
+    except RedisError as exc:
+        _cache_error("write", key, exc)
     return me
 
 
@@ -116,7 +137,11 @@ async def update_profile(db: AsyncDatabase, redis: Redis, user_id: str, update: 
             break
     else:
         raise RuntimeError(f"profile {user_id}: the name kept changing during the edit")
-    await redis.delete(cache_key(user_id))
+    try:
+        await redis.delete(cache_key(user_id))
+    except RedisError as exc:
+        # The edit is saved; a stale entry, if Redis kept one, expires within the TTL.
+        _cache_error("invalidation", cache_key(user_id), exc)
     updated = await db[USERS].find_one({"_id": oid})
     if updated is None:
         raise ProfileNotFound(user_id)

@@ -15,7 +15,13 @@ from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, UserMe,
 router = APIRouter(
     prefix="/users",
     tags=["users"],
-    responses={status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"}},
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Missing or invalid token"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+        },
+    },
 )
 
 Db = Annotated[AsyncDatabase, Depends(get_db)]
