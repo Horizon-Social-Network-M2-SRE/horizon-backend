@@ -8,7 +8,7 @@ from bson import ObjectId
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
 from app.models.profile import UserType
-from app.users.search import encode_cursor, search_filter
+from app.users.search import CURSOR_MAX_LENGTH, encode_cursor, search_filter
 from app.users.store import USERS, search_fields
 from tests.test_profiles import STUDENT, _sign_up
 from tests.test_search_keys import settled  # noqa: F401
@@ -261,6 +261,25 @@ def _names_of(body):
     return [f"{item['firstName']} {item['lastName']}" for item in body["items"]]
 
 
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [("A" * 100, "B" * 100), ("李" * 100, "王" * 100), ("س" * 100, "ع" * 100), ("𝒜" * 100, "😀" * 100)],
+    ids=["latin", "chinese", "arabic", "4-byte"],
+)
+def test_longest_names_still_get_a_next_page(services_client, caller, first, last):
+    """Names may be 100 + 100 characters: the cursor holding them must still be accepted (#39 review)."""
+    _, headers = caller
+    for n in range(3):
+        _add(services_client, first, f"{last}{n}"[-100:] if n else last)
+    q = first[:10]
+    page1 = _search(services_client, headers, q=q, limit=2).json()
+    assert len(page1["items"]) == 2 and page1["nextCursor"] is not None
+    assert len(page1["nextCursor"]) <= CURSOR_MAX_LENGTH
+    page2 = _search(services_client, headers, q=q, limit=2, cursor=page1["nextCursor"])
+    assert page2.status_code == 200, page2.text
+    assert len(page2.json()["items"]) == 1 and page2.json()["nextCursor"] is None
+
+
 def test_last_full_page_has_no_next_cursor(services_client, caller):
     _, headers = caller
     for n in range(4):
@@ -294,7 +313,7 @@ def _bad_cursor(raw: bytes) -> str:
         {"q": "sara", "cursor": _bad_cursor(b'{"n": "sara"}')},
         {"q": "sara", "cursor": _bad_cursor(b'{"n": "sara", "i": "nope"}')},
         {"q": "sara", "cursor": _bad_cursor(b'{"n": 1, "i": "6b0b8e4c90f036645dc31e47"}')},
-        {"q": "sara", "cursor": "x" * 201},
+        {"q": "sara", "cursor": "x" * (CURSOR_MAX_LENGTH + 1)},
     ],
 )
 def test_invalid_parameters_are_a_422(services_client, caller, params):

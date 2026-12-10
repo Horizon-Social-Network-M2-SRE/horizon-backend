@@ -635,7 +635,7 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "maxLength": 200
+                  "maxLength": 1200
                 },
                 {
                   "type": "null"
