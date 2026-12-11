@@ -9,7 +9,6 @@
 """
 
 import base64
-import binascii
 import json
 import logging
 import re
@@ -62,7 +61,9 @@ def decode_cursor(cursor: str) -> tuple[str, ObjectId]:
     try:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         name, user_id = data["n"], data["i"]
-    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, TypeError, KeyError) as exc:
+    # ValueError covers binascii.Error, UnicodeDecodeError, JSONDecodeError, and the plain ValueError
+    # b64decode raises for a non-ASCII string ("é"): any cursor not made by the API is a 422.
+    except (ValueError, TypeError, KeyError) as exc:
         raise InvalidCursor("cursor is not valid") from exc
     if not isinstance(name, str) or not isinstance(user_id, str) or not ObjectId.is_valid(user_id):
         raise InvalidCursor("cursor is not valid")
