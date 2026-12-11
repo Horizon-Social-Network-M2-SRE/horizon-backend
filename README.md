@@ -57,7 +57,10 @@ with `git commit -e -F .git/COMMIT_EDITMSG`.
 
 ## Tests
 
-Tests needing MongoDB or Redis are skipped when they are unreachable. To run everything:
+Tests needing MongoDB or Redis are skipped when they are unreachable (with `REQUIRE_SERVICES=1`, as in
+CI, they fail instead). Each one waits up to 15 s for `/health/ready`, since a fresh MongoDB client can
+take over 2 s to answer its first ping (#32); once that wait has run out, the remaining tests skip at
+once. To run everything:
 
 ```bash
 docker run -d --rm --name horizon-mongo-test -p 127.0.0.1:27018:27017 mongo:7

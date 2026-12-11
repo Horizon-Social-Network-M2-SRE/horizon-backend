@@ -1,5 +1,7 @@
 import os
+import time
 import uuid
+from collections.abc import Callable
 
 import pytest
 
@@ -16,6 +18,30 @@ TEST_MONGODB_URI = os.environ.get("TEST_MONGODB_URI", "mongodb://localhost:27017
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 # Set in CI: a missing MongoDB or Redis must fail the run, not silently skip the integration tests.
 REQUIRE_SERVICES = os.environ.get("REQUIRE_SERVICES") == "1"
+# How long a test waits for /health/ready (#32). A new app opens a new MongoDB client, and its first
+# ping (server selection and handshake) can pass the endpoint's 2 s on Docker Desktop for Mac.
+READY_WAIT_SECONDS = 15.0
+READY_RETRY_SECONDS = 0.25
+SERVICES_MESSAGE = "MongoDB or Redis not reachable (set TEST_MONGODB_URI / TEST_REDIS_URL)"
+# Set once the services were not ready within READY_WAIT_SECONDS: later tests skip (or fail) at once
+# instead of each waiting again, so a run without MongoDB or Redis stays quick.
+_services_missing = False
+
+
+def wait_until_ready(
+    ready: Callable[[], bool],
+    wait: float = READY_WAIT_SECONDS,
+    retry: float = READY_RETRY_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Calls ``ready`` until it is True or ``wait`` seconds have passed. Always calls it at least once."""
+    deadline = clock() + wait
+    while not ready():
+        if clock() >= deadline:
+            return False
+        sleep(retry)
+    return True
 
 
 @pytest.fixture
@@ -44,11 +70,12 @@ def client(app):
 @pytest.fixture
 def services_client(client):
     """Client whose MongoDB and Redis are reachable; skips the test otherwise (fails with REQUIRE_SERVICES=1)."""
-    if client.get("/health/ready").status_code != 200:
-        message = "MongoDB or Redis not reachable (set TEST_MONGODB_URI / TEST_REDIS_URL)"
+    global _services_missing
+    if _services_missing or not wait_until_ready(lambda: client.get("/health/ready").status_code == 200):
+        _services_missing = True
         if REQUIRE_SERVICES:
-            pytest.fail(message)
-        pytest.skip(message)
+            pytest.fail(SERVICES_MESSAGE)
+        pytest.skip(SERVICES_MESSAGE)
     yield client
     client.portal.call(client.app.state.redis.flushdb)
     client.portal.call(client.app.state.mongo.drop_database, client.app.state.db.name)
