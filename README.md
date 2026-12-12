@@ -97,6 +97,7 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `PATCH /users/me` | `ProfileUpdate` (only the fields sent change) → `UserMe` | 422 for `email`, `userType`, an unknown field, a null required field, or the type-specific field of another type |
 | `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown |
 | `GET /users?q&type&limit&cursor` | `SearchPage`: `{items, nextCursor}`, each item a profile without email or bio, plus `connection` | 422 for an empty or 50+ character `q`, an unknown `type`, `limit` outside 1..50, or a cursor not made by the API |
+| `POST /connections` | `{userId}` → `Connection`: `{id, requesterId, addresseeId, status, createdAt}` (201), `status` `pending` | 409 if a request between the two is pending (either direction) or they are connected, 404 if the account does not exist, 422 for the caller's own id |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -146,6 +147,18 @@ share: the `connections` collection, `ConnectionStatus` (`pending`, `accepted`, 
 so a unique index on `pairKey` allows one link per pair in either direction (FR-07). It refuses an id
 that is not an ObjectId and the same account twice. A document: `requesterId`, `addresseeId`,
 `pairKey`, `status`, `createdAt`.
+
+**Sending a request (S2-04).** `POST /connections` creates a `pending` link from the caller to
+`userId`. One link per pair, whoever asked first: a second request in the same direction, a
+request back while one is pending, or a request between connected accounts is a 409, with a
+message for each case. After a rejection either side may ask again: the same document goes back to
+`pending` with the new requester (a rejection reads as `none` in search). Two requests at the
+same moment cannot both get in: the unique index `pair_key_unique` on `pairKey` lets one insert
+through, and the other answers 409. The index is created at startup in the background, and by
+the first request if MongoDB was not ready then.
+
+Metric: `connections_requests_total{result="sent|duplicate"}`. Accepting, rejecting and the lists
+come with S2-05.
 
 ## Container
 
