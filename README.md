@@ -147,6 +147,28 @@ so a unique index on `pairKey` allows one link per pair in either direction (FR-
 that is not an ObjectId and the same account twice. A document: `requesterId`, `addresseeId`,
 `pairKey`, `status`, `createdAt`.
 
+## Feed
+
+**Read (S3-03, #47).** `GET /feed?limit=20` answers the newest posts of the caller and their accepted
+connections, newest first, with each author's name and avatar. `cursor` is the position of the newest
+item: after a reconnect, `GET /feed?since=<cursor>&limit=20` answers only the posts after it (the
+oldest of them first in Redis, shown newest first), with `hasMore: true` while more remain. A `since`
+that is not a feed cursor is a 422. A post or author deleted since the fan-out is skipped.
+
+**Contract with posts (S3-01) and the fan-out (S3-02), proposed by #47:**
+
+- `posts` document: `_id`, `authorId` (ObjectId), `text`, `createdAt` (UTC); index
+  `authorId 1, createdAt -1` (`app/posts/store.py`).
+- `feed:{userId}`: Redis sorted set, member = post id, score = `createdAt` in Unix ms. The fan-out
+  runs `ZADD feed:{id} <ms> <postId>` for each connection, then `ZREMRANGEBYRANK feed:{id} 0 -501`
+  (500 posts kept).
+- `feed:{userId}:built`: set when the feed was rebuilt from MongoDB. Without it the reader rebuilds
+  first (the set may hold only what the fan-out added after it expired). The rebuild adds to the set,
+  never deletes it, so a post fanned out meanwhile is kept. Both keys live 7 days from the last read.
+
+Metric: `feed_read_total{source="cache|rebuilt"}`; latency is `http_request_duration_seconds{handler="/feed"}`
+(the feed latency SLO in horizon-infrastructure).
+
 ## Container
 
 ```bash
