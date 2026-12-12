@@ -956,15 +956,20 @@
         "summary": "Send",
         "description": "Ask another user to connect. The link starts `pending`; the other user accepts or rejects it.\n\nOne link per pair of users, whoever asked first: a second request in either direction is a\n409. After a rejection, asking again reopens the same link as a new `pending` request.",
         "operationId": "send_connections_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConnectionRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -1020,12 +1025,387 @@
           "422": {
             "description": "userId missing or not an id, or the caller's own id"
           }
-        },
+        }
+      },
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Connections",
+        "description": "The caller's connections (accepted, whoever asked), newest first, each with the other person.",
+        "operationId": "connections_connections_get",
         "security": [
           {
             "OAuth2PasswordBearer": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "description": "Items per page",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Items per page"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{24}$",
+                  "examples": [
+                    "6b0b8e4c90f036645dc31e47"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "nextCursor of the previous page, for the next one",
+              "title": "Cursor"
+            },
+            "description": "nextCursor of the previous page, for the next one"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "limit outside 1..50, or a cursor that is not an id"
+          }
+        }
+      }
+    },
+    "/connections/{connection_id}/accept": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Accept",
+        "description": "Accept a request addressed to the caller: the two users are connected.",
+        "operationId": "accept_connections__connection_id__accept_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{24}$",
+              "examples": [
+                "6b0b8e4c90f036645dc31e47"
+              ],
+              "title": "Connection Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connection"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller sent this request: only the person asked can answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No connection with this id between the caller and someone else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was already accepted or rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The id is not a connection id"
+          }
+        }
+      }
+    },
+    "/connections/{connection_id}/reject": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Reject",
+        "description": "Reject a request addressed to the caller. The requester is not told; either side may ask again later.",
+        "operationId": "reject_connections__connection_id__reject_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{24}$",
+              "examples": [
+                "6b0b8e4c90f036645dc31e47"
+              ],
+              "title": "Connection Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connection"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller sent this request: only the person asked can answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No connection with this id between the caller and someone else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was already accepted or rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The id is not a connection id"
+          }
+        }
+      }
+    },
+    "/connections/requests": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Requests",
+        "description": "The caller's pending requests, newest first. Only the caller's own: received ones to answer,\nor the ones they sent. A rejected request is in neither list.",
+        "operationId": "requests_connections_requests_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "received",
+                "sent"
+              ],
+              "type": "string",
+              "description": "received: to answer; sent: waiting for the other person",
+              "default": "received",
+              "title": "Direction"
+            },
+            "description": "received: to answer; sent: waiting for the other person"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "description": "Items per page",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Items per page"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{24}$",
+                  "examples": [
+                    "6b0b8e4c90f036645dc31e47"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "nextCursor of the previous page, for the next one",
+              "title": "Cursor"
+            },
+            "description": "nextCursor of the previous page, for the next one"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "limit outside 1..50, or a cursor that is not an id"
+          }
+        }
       }
     }
   },
@@ -1129,6 +1509,19 @@
             "type": "string",
             "format": "date-time",
             "title": "Createdat"
+          },
+          "respondedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Respondedat",
+            "description": "When the addressee accepted or rejected it; null while pending"
           }
         },
         "type": "object",
@@ -1141,6 +1534,95 @@
         ],
         "title": "Connection",
         "description": "A link between two accounts. ``requesterId`` asked, ``addresseeId`` answers (S2-05)."
+      },
+      "ConnectionItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "requesterId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Requesterid",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "addresseeId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Addresseeid",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "title": "Status"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "respondedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Respondedat",
+            "description": "When the addressee accepted or rejected it; null while pending"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StudentResult"
+              },
+              {
+                "$ref": "#/components/schemas/StaffResult"
+              },
+              {
+                "$ref": "#/components/schemas/TeacherResult"
+              }
+            ],
+            "title": "User",
+            "description": "The other person (never the caller), with `connection` from the caller's view",
+            "discriminator": {
+              "propertyName": "userType",
+              "mapping": {
+                "staff": "#/components/schemas/StaffResult",
+                "student": "#/components/schemas/StudentResult",
+                "teacher": "#/components/schemas/TeacherResult"
+              }
+            }
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "requesterId",
+          "addresseeId",
+          "status",
+          "createdAt",
+          "user"
+        ],
+        "title": "ConnectionItem",
+        "description": "A link in a list, with the other person as a search result shows them."
       },
       "ConnectionRequest": {
         "properties": {
@@ -1161,6 +1643,40 @@
         ],
         "title": "ConnectionRequest",
         "description": "Ask someone to connect."
+      },
+      "ConnectionsPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{24}$",
+                "examples": [
+                  "6b0b8e4c90f036645dc31e47"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor",
+            "description": "Pass it as `cursor` to get the next page; null when there is none"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "title": "ConnectionsPage",
+        "description": "One page of ``GET /connections`` or ``GET /connections/requests``, newest first."
       },
       "ErrorResponse": {
         "properties": {

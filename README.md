@@ -98,6 +98,9 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown |
 | `GET /users?q&type&limit&cursor` | `SearchPage`: `{items, nextCursor}`, each item a profile without email or bio, plus `connection` | 422 for an empty or 50+ character `q`, an unknown `type`, `limit` outside 1..50, or a cursor not made by the API |
 | `POST /connections` | `{userId}` → `Connection`: `{id, requesterId, addresseeId, status, createdAt}` (201), `status` `pending` | 409 if a request between the two is pending (either direction) or they are connected, 404 if the account does not exist, 422 for the caller's own id |
+| `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
+| `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
+| `GET /connections/requests?direction&limit&cursor` | `ConnectionsPage` of pending requests: `received` (default, to answer) or `sent` | same 422s, and for an unknown `direction` |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -157,8 +160,19 @@ same moment cannot both get in: the unique index `pair_key_unique` on `pairKey` 
 through, and the other answers 409. The index is created at startup in the background, and by
 the first request if MongoDB was not ready then.
 
-Metric: `connections_requests_total{result="sent|duplicate"}`. Accepting, rejecting and the lists
-come with S2-05.
+Metric: `connections_requests_total{result="sent|duplicate"}`.
+
+**Answering and lists (S2-05).** Only the addressee answers, and only once: accept and reject are
+one atomic update on `{_id, addresseeId: caller, status: pending}`, so two answers at the same
+moment cannot both apply (the second is a 409). The answer sets `respondedAt`; asking again after a
+rejection clears it. Someone else's link reads as a 404, so its existence is not revealed. The
+lists only ever query the caller's own id: `GET /connections` (accepted, whoever asked) and
+`GET /connections/requests` (`received` or `sent`; a rejected request is in neither). Pages are
+keyset on the link id, newest first, so "Show more" never skips or repeats a link; a link whose
+other account was deleted is left out. The indexes `addressee_status` and `requester_status`
+(`{side, status, _id: -1}`) serve every list query without a sort in memory.
+
+Metric: `connections_responses_total{result="accepted|rejected"}` (refused answers are not counted).
 
 ## Container
 
