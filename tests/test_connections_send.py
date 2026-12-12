@@ -19,13 +19,12 @@ from tests.test_profiles import STUDENT, TEACHER, _sign_up
 
 @pytest.fixture
 def started(services_client):
-    """The app's startup tasks (users and connections indexes) have finished, so the database is
-    never dropped under them."""
+    """The app's startup tasks (users, connections and posts indexes) have finished, so the
+    database is never dropped under them."""
 
     async def wait():
-        await asyncio.wait(
-            {services_client.app.state.users_startup_task, services_client.app.state.connections_startup_task}
-        )
+        state = services_client.app.state
+        await asyncio.wait({state.users_startup_task, state.connections_startup_task, state.posts_startup_task})
 
     services_client.portal.call(wait)
     return services_client

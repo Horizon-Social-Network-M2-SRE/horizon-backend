@@ -11,6 +11,7 @@ from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
 from app.core.redis import create_redis, install_redis_error_handler
 from app.modules import MODULE_ROUTERS
+from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
 
 
@@ -28,10 +29,13 @@ async def lifespan(app: FastAPI):
     app.state.connection_indexes_ready = False
     connection_indexes = asyncio.create_task(ensure_connection_indexes_at_startup(app))
     app.state.connections_startup_task = connection_indexes
+    app.state.post_indexes_ready = False
+    post_indexes = asyncio.create_task(ensure_post_indexes_at_startup(app))
+    app.state.posts_startup_task = post_indexes
     try:
         yield
     finally:
-        for task in (indexes, connection_indexes):
+        for task in (indexes, connection_indexes, post_indexes):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
