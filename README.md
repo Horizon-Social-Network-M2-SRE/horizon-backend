@@ -29,6 +29,15 @@ python3 -m venv .venv
 | `/metrics`      | Prometheus metrics                                        |
 | `/docs`         | OpenAPI UI (http://localhost:8080/api/docs on the Compose stack) |
 
+**Metrics (S2-09).** `/metrics` is served by
+[prometheus-fastapi-instrumentator](https://github.com/trallnag/prometheus-fastapi-instrumentator)
+(`app/core/metrics.py`). Every request except `/health`, `/health/ready` and `/metrics` is counted in
+`http_requests_total{handler,method,status}` and timed in `http_request_duration_seconds{handler,method}`
+(buckets 50 ms to 5 s, matching the SLO drafts in horizon-infrastructure). `handler` is the route
+template (`/users/{user_id}`), `none` for a path that matches no route; `status` is the exact code
+(`401`, `503`), and an unhandled exception counts as `500`. The modules add their own counters
+(`auth_login_total`, `users_search_total`, ...). On the Compose stack, Prometheus scrapes it every 15 s.
+
 Behind the gateway, which strips `/api`, the image runs uvicorn with `UVICORN_ROOT_PATH=/api`, so
 `/docs` loads `/api/openapi.json` and "Try it out" / "Authorize" call `/api/...`. Run the image with
 `-e UVICORN_ROOT_PATH=` to call it directly; `uvicorn` started by hand has no root path.
@@ -134,7 +143,7 @@ the last page. The caller is never a result, and an empty result is `200 {"items
 `connected`; `rejected` reads as `none`), read for the whole page in one `$in` on `pairKey`. An account
 with an incomplete profile is skipped and logged rather than failing the search.
 Metric: `users_search_total{result="results|empty"}`, counted once per search (not per page); latency is
-`http_request_duration_seconds{route="/users"}`.
+`http_request_duration_seconds{handler="/users"}`.
 
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
 
