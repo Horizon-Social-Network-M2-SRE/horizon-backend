@@ -189,6 +189,11 @@ fails, the flag stays and the next Google sign-in ends the sessions before it is
 until that next sign-in, a session opened between the two passes keeps working; and a password login
 already past the password check when the account changes is not caught.
 
+**Google picture (#43).** A Google sign-up takes the Google profile picture (`picture` claim, kept only as
+an https link of at most 2048 characters) as `avatarUrl`. An account that already exists gets it at its
+next Google sign-in if it has no `avatarUrl`. It is offered once per account (`googlePictureOffered`), so
+a picture the owner removed does not come back.
+
 - **`JWT_SECRET` is required** (32+ characters); the app refuses to start without it. Never commit it:
   set it in `.env` locally, in Compose, and in the Kubernetes Secret.
   Generate one: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
