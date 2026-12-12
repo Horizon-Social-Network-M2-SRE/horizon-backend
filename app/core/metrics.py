@@ -1,39 +1,34 @@
-"""Prometheus /metrics endpoint.
+"""Prometheus /metrics endpoint (S2-09), with prometheus-fastapi-instrumentator.
 
-Exposes the default process and Python metrics plus a request counter and
-latency histogram. S2-09 may replace this with prometheus-fastapi-instrumentator.
+HTTP series, labelled by route template (`handler`), method and exact status:
+
+- `http_requests_total{handler,method,status}`: availability SLIs (5xx / all).
+- `http_request_duration_seconds{handler,method}`: latency SLIs; the buckets include the
+  thresholds of the SLO drafts (horizon-infrastructure/slo).
+- `http_request_duration_highr_seconds`: all routes together, fine buckets, for percentiles.
+- `http_request_size_bytes`, `http_response_size_bytes` by handler.
+
+Plus the default process and Python metrics and the module counters (auth, users, ...).
 """
 
-import time
-from collections.abc import Awaitable, Callable
+from fastapi import FastAPI
+from prometheus_fastapi_instrumentator import Instrumentator, metrics
 
-from fastapi import FastAPI, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+# Probes and scrapes would drown the user traffic in the SLIs.
+EXCLUDED_HANDLERS = ["^/metrics$", "^/health$", "^/health/ready$"]
 
-REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
-LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "route"])
+LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0)
 
-_SKIP = {"/metrics", "/health", "/health/ready"}
+# Built once: create_app() runs for every test app, and a second registration of the same series
+# in the global registry would fail.
+_HTTP_METRICS = metrics.default(latency_lowr_buckets=LATENCY_BUCKETS)
 
 
 def setup_metrics(app: FastAPI) -> None:
-    @app.get("/metrics", include_in_schema=False)
-    async def metrics() -> Response:
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
-
-    @app.middleware("http")
-    async def _record(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        start = time.perf_counter()
-        # An unhandled exception becomes a 500 for the client: count it as one, or the
-        # error-rate SLI would read 0% during an outage.
-        status_code = 500
-        try:
-            response = await call_next(request)
-            status_code = response.status_code
-            return response
-        finally:
-            route = request.scope.get("route")
-            path = getattr(route, "path", None) or "unmatched"  # template, not raw path: bounded labels
-            if path not in _SKIP:
-                REQUESTS.labels(request.method, path, str(status_code)).inc()
-                LATENCY.labels(request.method, path).observe(time.perf_counter() - start)
+    Instrumentator(
+        # Exact codes (401, 409, 503...), not 2xx/4xx/5xx: the SLOs tell a refused login from an outage.
+        should_group_status_codes=False,
+        # A path that matches no route is labelled "none": raw paths never become labels.
+        should_group_untemplated=True,
+        excluded_handlers=EXCLUDED_HANDLERS,
+    ).add(_HTTP_METRICS).instrument(app).expose(app, include_in_schema=False)

@@ -16,6 +16,8 @@ dependencies = [
     "pymongo>=4.10",
     "redis>=5.2",
     "prometheus-client>=0.21",
+    # HTTP request metrics by route template (S2-09).
+    "prometheus-fastapi-instrumentator>=7.1",
     "uvicorn[standard]>=0.30",
 ]
 
