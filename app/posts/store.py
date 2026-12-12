@@ -1,0 +1,78 @@
+"""The ``posts`` collection (S3-01): names shared by the posts routes, the fan-out (S3-02) and the
+feed (S3-03), so all three read and write the same documents.
+
+A post is ``{"_id": ObjectId, "authorId": ObjectId, "text": str, "createdAt": datetime (UTC)}``
+(agreed with S3-03 on #49). ``text`` is checked by the route (trimmed, 1 to 1000 characters).
+
+Index ``authorId 1, createdAt -1, _id -1``: the feed rebuild reads the newest posts of a set of
+authors sorted on ``createdAt -1, _id -1``, and MongoDB merges the per-author ranges in that order
+without sorting in memory. A profile's own posts use the same index.
+"""
+
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+from bson import ObjectId
+from fastapi import FastAPI
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
+
+logger = logging.getLogger(__name__)
+
+POSTS = "posts"
+AUTHOR_NEWEST_INDEX = "author_newest"
+
+
+async def ensure_post_indexes(db: AsyncDatabase) -> None:
+    """Idempotent."""
+    await db[POSTS].create_index([("authorId", 1), ("createdAt", -1), ("_id", -1)], name=AUTHOR_NEWEST_INDEX)
+
+
+async def ensure_post_indexes_at_startup(app: FastAPI) -> None:
+    """Best effort, in the background like the other indexes: a MongoDB that is not up yet never
+    delays startup. On failure, the first post created makes the index (``create_post``)."""
+    try:
+        await ensure_post_indexes(app.state.db)
+    except Exception as exc:  # noqa: BLE001 - any failure only means create_post creates it later
+        logger.warning("posts index not created at startup, the first post will retry: %s", exc)
+        return
+    app.state.post_indexes_ready = True
+
+
+def _now() -> datetime:
+    """Now, to the millisecond: what MongoDB keeps, so the 201 shows what a later read returns."""
+    now = datetime.now(UTC)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
+async def create_post(app: FastAPI, author_id: str, text: str) -> dict[str, Any]:
+    """Stores the post and returns the stored document. S3-02 sends it to the connections' feeds."""
+    db: AsyncDatabase = app.state.db
+    if not getattr(app.state, "post_indexes_ready", False):
+        await ensure_post_indexes(db)
+        app.state.post_indexes_ready = True
+    doc = {"authorId": ObjectId(author_id), "text": text, "createdAt": _now()}
+    result = await db[POSTS].insert_one(doc)
+    return {"_id": result.inserted_id, **doc}
+
+
+async def _connected(db: AsyncDatabase, user_a: ObjectId, user_b: ObjectId) -> bool:
+    link = await db[CONNECTIONS].find_one(
+        {"pairKey": pair_key(user_a, user_b), "status": ConnectionStatus.ACCEPTED.value}, {"_id": 1}
+    )
+    return link is not None
+
+
+async def find_visible_post(db: AsyncDatabase, reader_id: str, post_id: str) -> dict[str, Any] | None:
+    """The post, if ``reader_id`` may read it: its author, or an accepted connection of the author.
+
+    None otherwise, exactly as for a post that does not exist, so nobody learns that it exists."""
+    post = await db[POSTS].find_one({"_id": ObjectId(post_id)})
+    if post is None:
+        return None
+    reader = ObjectId(reader_id)
+    if post["authorId"] == reader or await _connected(db, post["authorId"], reader):
+        return post
+    return None

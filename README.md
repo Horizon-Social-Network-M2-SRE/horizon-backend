@@ -110,6 +110,8 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
 | `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
 | `GET /connections/requests?direction&limit&cursor` | `ConnectionsPage` of pending requests: `received` (default, to answer) or `sent` | same 422s, and for an unknown `direction` |
+| `POST /posts` | `{text}` → `Post`: `{id, authorId, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters |
+| `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id; 422 for an id that is not one |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -182,6 +184,22 @@ other account was deleted is left out. The indexes `addressee_status` and `reque
 (`{side, status, _id: -1}`) serve every list query without a sort in memory.
 
 Metric: `connections_responses_total{result="accepted|rejected"}` (refused answers are not counted).
+
+## Posts
+
+**Creating and reading (S3-01, #53).** A post is `{_id, authorId, text, createdAt}` in `posts`
+(`app/posts/store.py`, agreed with the feed on #49). `text` is plain text, trimmed, 1 to 1000
+characters. `createdAt` is kept to the millisecond, as MongoDB stores it, so the 201 shows exactly
+what a later read returns. `GET /posts/{id}` answers the author and the author's accepted connections
+(either side asked). Anyone else, including a pending or rejected link and a connection of a
+connection, gets the 404 of an unknown post, so the API never says that a post exists. The index
+`author_newest` (`authorId 1, createdAt -1, _id -1`) serves the feed rebuild (the newest posts of a
+set of authors, merged in index order, no sort in memory) and a profile's own posts. It is created at
+startup in the background, and by the first post if MongoDB was not ready then.
+
+The fan-out to the connections' feeds (S3-02) starts from `POST /posts`.
+
+Metric: `posts_created_total`.
 
 ## Container
 
