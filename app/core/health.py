@@ -1,9 +1,11 @@
 import asyncio
 import logging
 from collections.abc import Awaitable
+from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.core.db import ping_mongo
 from app.core.redis import ping_redis
@@ -30,7 +32,23 @@ async def _check(name: str, coro: Awaitable[None]) -> str:
     return "ok"
 
 
-@router.get("/health/ready")
+class Readiness(BaseModel):
+    """Answer of ``/health/ready``, the same shape for 200 and 503."""
+
+    status: Literal["ok", "unavailable"]
+    checks: dict[str, Literal["ok", "down"]] = Field(examples=[{"mongodb": "ok", "redis": "down"}])
+
+
+@router.get(
+    "/health/ready",
+    response_model=Readiness,
+    responses={
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": Readiness,
+            "description": "MongoDB or Redis did not answer its ping within 2 s",
+        }
+    },
+)
 async def ready(request: Request) -> JSONResponse:
     """Readiness: MongoDB and Redis answer a ping. 503 if either is down."""
     state = request.app.state
@@ -42,5 +60,5 @@ async def ready(request: Request) -> JSONResponse:
     ok = all(v == "ok" for v in checks.values())
     return JSONResponse(
         {"status": "ok" if ok else "unavailable", "checks": checks},
-        status_code=200 if ok else 503,
+        status_code=status.HTTP_200_OK if ok else status.HTTP_503_SERVICE_UNAVAILABLE,
     )

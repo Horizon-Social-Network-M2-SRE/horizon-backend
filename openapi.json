@@ -44,7 +44,19 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MongoDB or Redis did not answer its ping within 2 s",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Readiness"
+                }
               }
             }
           }
@@ -1863,6 +1875,42 @@
             "major": "Software Engineering"
           }
         ]
+      },
+      "Readiness": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "down"
+              ]
+            },
+            "type": "object",
+            "title": "Checks",
+            "examples": [
+              {
+                "mongodb": "ok",
+                "redis": "down"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "Readiness",
+        "description": "Answer of ``/health/ready``, the same shape for 200 and 503."
       },
       "SearchPage": {
         "properties": {

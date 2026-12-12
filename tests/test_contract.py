@@ -115,3 +115,11 @@ def test_me_answers_the_documented_401(client, headers):
 def test_me_documents_the_503_of_the_session_check():
     responses = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]["/auth/me"]["get"]["responses"]
     assert responses["503"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+
+
+def test_readiness_documents_its_503():
+    # Kubernetes and the smoke tests read it: the 503 body has the same shape as the 200.
+    responses = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]["/health/ready"]["get"]["responses"]
+    ref = {"$ref": "#/components/schemas/Readiness"}
+    assert responses["200"]["content"]["application/json"]["schema"] == ref
+    assert responses["503"]["content"]["application/json"]["schema"] == ref
