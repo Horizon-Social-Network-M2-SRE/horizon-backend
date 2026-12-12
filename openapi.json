@@ -947,6 +947,86 @@
           }
         }
       }
+    },
+    "/connections": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Send",
+        "description": "Ask another user to connect. The link starts `pending`; the other user accepts or rejects it.\n\nOne link per pair of users, whoever asked first: a second request in either direction is a\n409. After a rejection, asking again reopens the same link as a new `pending` request.",
+        "operationId": "send_connections_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connection"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No user with this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request between the two accounts is already pending (sent by either of them), or they are already connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "userId missing or not an id, or the caller's own id"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1009,6 +1089,78 @@
           "password"
         ],
         "title": "Body_login_auth_login_post"
+      },
+      "Connection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "requesterId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Requesterid",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "addresseeId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Addresseeid",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "title": "Status"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "requesterId",
+          "addresseeId",
+          "status",
+          "createdAt"
+        ],
+        "title": "Connection",
+        "description": "A link between two accounts. ``requesterId`` asked, ``addresseeId`` answers (S2-05)."
+      },
+      "ConnectionRequest": {
+        "properties": {
+          "userId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Userid",
+            "description": "The account to connect with (not the caller's own)",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "userId"
+        ],
+        "title": "ConnectionRequest",
+        "description": "Ask someone to connect."
       },
       "ErrorResponse": {
         "properties": {

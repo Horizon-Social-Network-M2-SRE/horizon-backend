@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 
 from app.auth.google import GoogleOAuth
+from app.connections.store import ensure_connection_indexes_at_startup
 from app.core.config import Settings, get_settings
 from app.core.db import create_mongo_client
 from app.core.health import router as health_router
@@ -24,12 +25,16 @@ async def lifespan(app: FastAPI):
     app.state.user_indexes_ready = False
     indexes = asyncio.create_task(ensure_user_indexes_at_startup(app))
     app.state.users_startup_task = indexes  # awaited by tests that must not race it
+    app.state.connection_indexes_ready = False
+    connection_indexes = asyncio.create_task(ensure_connection_indexes_at_startup(app))
+    app.state.connections_startup_task = connection_indexes
     try:
         yield
     finally:
-        indexes.cancel()
-        with suppress(asyncio.CancelledError):
-            await indexes
+        for task in (indexes, connection_indexes):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         await redis.aclose()
         await mongo.close()
 
