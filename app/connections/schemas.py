@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.users.schemas import ObjectIdStr
+from app.users.schemas import ObjectIdStr, UserSearchResult
 
 
 class ConnectionRequest(BaseModel):
@@ -27,6 +27,9 @@ class Connection(BaseModel):
     addressee_id: ObjectIdStr
     status: Literal["pending", "accepted", "rejected"]
     created_at: datetime
+    responded_at: datetime | None = Field(
+        default=None, description="When the addressee accepted or rejected it; null while pending"
+    )
 
 
 def connection_out(doc: dict) -> Connection:
@@ -37,4 +40,24 @@ def connection_out(doc: dict) -> Connection:
         addressee_id=str(doc["addresseeId"]),
         status=doc["status"],
         created_at=doc["createdAt"],
+        responded_at=doc.get("respondedAt"),
+    )
+
+
+class ConnectionItem(Connection):
+    """A link in a list, with the other person as a search result shows them."""
+
+    user: UserSearchResult = Field(
+        description="The other person (never the caller), with `connection` from the caller's view"
+    )
+
+
+class ConnectionsPage(BaseModel):
+    """One page of ``GET /connections`` or ``GET /connections/requests``, newest first."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    items: list[ConnectionItem]
+    next_cursor: ObjectIdStr | None = Field(
+        description="Pass it as `cursor` to get the next page; null when there is none"
     )
