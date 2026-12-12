@@ -22,6 +22,7 @@ from fastapi.responses import RedirectResponse
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.auth.deps import REDIS_UNAVAILABLE
 from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
@@ -33,6 +34,7 @@ from app.core.config import Settings
 from app.core.db import get_db
 from app.core.redis import REDIS_OUTAGE_ERRORS, get_redis
 from app.models.profile import parse_profile
+from app.users.profiles import cache_key
 from app.users.schemas import ErrorResponse
 from app.users.store import USERS, ensure_user_indexes, new_user_document
 
@@ -46,6 +48,9 @@ STATE_COOKIE = "google_state"
 SIGNUP_COOKIE = "google_signup"
 STATE_TTL_SECONDS = 10 * 60
 SIGNUP_TTL_SECONDS = 15 * 60
+# Set once the Google picture was offered as avatarUrl (#43): it is never offered again, so an
+# avatar the owner removed does not come back at their next Google sign-in.
+PICTURE_OFFERED = "googlePictureOffered"
 # Set while the sessions opened with a removed password may not all be ended yet (see _link_by_email).
 REVOKE_PENDING = "sessionsRevokePending"
 
@@ -190,6 +195,8 @@ async def _callback(
             await _link_by_email(db, redis, user["_id"], identity.sub)
 
     if user is not None:
+        if identity.picture:
+            await _offer_picture(db, redis, user["_id"], identity.picture)
         pair = await issue_tokens(redis, str(user["_id"]), settings)
         response = RedirectResponse("/feed", status_code=status.HTTP_303_SEE_OTHER)
         _token_response(response, pair, settings)
@@ -232,6 +239,22 @@ async def _end_old_sessions(db: AsyncDatabase, redis: Redis, user_id: ObjectId) 
     ended = await revoke_user_sessions(redis, str(user_id))
     await db[USERS].update_one({"_id": user_id}, {"$unset": {REVOKE_PENDING: ""}})
     return ended
+
+
+async def _offer_picture(db: AsyncDatabase, redis: Redis, user_id: ObjectId, picture: str) -> None:
+    """An account made before #43 (or a linked password account): the Google picture becomes its
+    avatarUrl if it has none. Done at most once per account, see PICTURE_OFFERED."""
+    result = await db[USERS].update_one(
+        {"_id": user_id, PICTURE_OFFERED: {"$exists": False}},
+        # $literal: the link is data, never read as a field path or an operator.
+        [{"$set": {"avatarUrl": {"$ifNull": ["$avatarUrl", {"$literal": picture}]}, PICTURE_OFFERED: True}}],
+    )
+    if result.modified_count:
+        try:
+            await redis.delete(cache_key(str(user_id)))
+        except RedisError as exc:
+            # The picture is saved; a cached profile without it expires within its TTL.
+            logger.warning("profile cache invalidation failed after the google picture: %r", exc)
 
 
 async def _pending(request: Request, redis: Redis) -> GoogleIdentity | None:
@@ -283,6 +306,9 @@ async def google_signup(
     # The email always comes from Google, never from the request body.
     profile = parse_profile({**body.model_dump(by_alias=True), "email": identity.email})
     doc = new_user_document(profile, password_hash=None, google_sub=identity.sub)
+    if identity.picture:
+        doc["avatarUrl"] = identity.picture  # the profile step has no avatar field
+        doc[PICTURE_OFFERED] = True
     try:
         result = await db[USERS].insert_one(doc)
     except DuplicateKeyError:
