@@ -6,9 +6,20 @@ A document links two accounts: ``requesterId``, ``addresseeId``, ``pairKey``, ``
 so a unique index on it allows one link per pair, in either direction (FR-07).
 """
 
+import logging
+from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from bson import ObjectId
+from fastapi import FastAPI
+from pymongo import ReturnDocument
+from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
+
+from app.users.store import USERS
+
+logger = logging.getLogger(__name__)
 
 CONNECTIONS = "connections"
 
@@ -32,3 +43,96 @@ def pair_key(user_a: str | ObjectId, user_b: str | ObjectId) -> str:
     if ids[0] == ids[1]:
         raise ValueError("a connection needs two different accounts")
     return ":".join(sorted(ids))
+
+
+# ---------- S2-04: the unique index and sending a request ----------
+
+PAIR_KEY_INDEX = "pair_key_unique"
+
+
+async def ensure_connection_indexes(db: AsyncDatabase) -> None:
+    """The unique index on ``pairKey``: the duplicate check in both directions relies on it.
+    Idempotent."""
+    await db[CONNECTIONS].create_index("pairKey", unique=True, name=PAIR_KEY_INDEX)
+
+
+async def ensure_connection_indexes_at_startup(app: FastAPI) -> None:
+    """Best effort, in the background like the users indexes: a MongoDB that is not up yet never
+    delays startup. On failure, the first request sent creates the index (``send_request``)."""
+    try:
+        await ensure_connection_indexes(app.state.db)
+    except Exception as exc:  # noqa: BLE001 - any failure only means send_request creates it later
+        logger.warning("connections index not created at startup, the first request will retry: %s", exc)
+        return
+    app.state.connection_indexes_ready = True
+
+
+class AccountNotFound(Exception):
+    """The account asked for does not exist."""
+
+
+class AlreadyLinked(Exception):
+    """A request between the two accounts is already pending (in either direction), or they are
+    already connected. ``state`` is the link from the requester's point of view, as search
+    shows it: ``pending_sent``, ``pending_received`` or ``connected``."""
+
+    def __init__(self, state: str) -> None:
+        super().__init__(state)
+        self.state = state
+
+
+def _state_for(link: dict[str, Any], requester: ObjectId) -> str:
+    if link.get("status") == ConnectionStatus.ACCEPTED:
+        return "connected"
+    return "pending_sent" if str(link.get("requesterId")) == str(requester) else "pending_received"
+
+
+async def send_request(app: FastAPI, requester_id: str, addressee_id: str) -> dict[str, Any]:
+    """Ask ``addressee_id`` to connect, on behalf of ``requester_id``. Returns the stored document.
+
+    One link per pair, whoever asked first (``pairKey``, unique index):
+    - no link yet: a ``pending`` link is created;
+    - a ``rejected`` link: asking again turns it back into ``pending``, from the new requester
+      (a rejection reads as "none" in search, so the button is offered again);
+    - a ``pending`` link (either direction) or an ``accepted`` one: ``AlreadyLinked``.
+
+    Raises ValueError for the same account twice or an id that is not an ObjectId, and
+    ``AccountNotFound`` for an addressee that does not exist."""
+    key = pair_key(requester_id, addressee_id)  # ValueError first: no query for a request to oneself
+    db: AsyncDatabase = app.state.db
+    requester, addressee = ObjectId(requester_id), ObjectId(addressee_id)
+    if await db[USERS].find_one({"_id": addressee}, {"_id": 1}) is None:
+        raise AccountNotFound(addressee_id)
+    if not getattr(app.state, "connection_indexes_ready", False):
+        await ensure_connection_indexes(db)
+        app.state.connection_indexes_ready = True
+
+    fields = {
+        "requesterId": requester,
+        "addresseeId": addressee,
+        "pairKey": key,
+        "status": ConnectionStatus.PENDING.value,
+        "createdAt": datetime.now(UTC),
+    }
+    existing = await db[CONNECTIONS].find_one({"pairKey": key})
+    if existing is None:
+        try:
+            result = await db[CONNECTIONS].insert_one(fields)
+        except DuplicateKeyError:
+            # The other account (or a double click) created the link between our read and this
+            # insert: the unique index decided, answer with what is stored now.
+            existing = await db[CONNECTIONS].find_one({"pairKey": key})
+            raise AlreadyLinked(_state_for(existing or {}, requester)) from None
+        return {"_id": result.inserted_id, **fields}
+
+    if existing.get("status") == ConnectionStatus.REJECTED:
+        # Only if it is still rejected: a concurrent request that reopened it first wins.
+        reopened = await db[CONNECTIONS].find_one_and_update(
+            {"_id": existing["_id"], "status": ConnectionStatus.REJECTED.value},
+            {"$set": fields},
+            return_document=ReturnDocument.AFTER,
+        )
+        if reopened is not None:
+            return reopened
+        existing = await db[CONNECTIONS].find_one({"_id": existing["_id"]}) or existing
+    raise AlreadyLinked(_state_for(existing, requester))
