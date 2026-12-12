@@ -11,7 +11,7 @@ import base64
 import hashlib
 import secrets
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
@@ -37,6 +37,9 @@ class GoogleIdentity:
     email: str
     first_name: str
     last_name: str
+    # Google profile picture (``picture`` claim), only kept as an https link; None otherwise.
+    # Defaults to None so a sign-up pending in Redis from before this field still loads.
+    picture: str | None = None
 
 
 @dataclass(frozen=True)
@@ -128,4 +131,16 @@ def identity_from_claims(claims: dict, allowed_domains: set[str]) -> GoogleIdent
         email=email,
         first_name=str(claims.get("given_name") or local).strip(),
         last_name=str(claims.get("family_name") or "").strip(),
+        picture=_picture(claims.get("picture")),
     )
+
+
+PICTURE_MAX_LENGTH = 2048  # same limit as any avatarUrl
+
+
+def _picture(value: object) -> str | None:
+    """The ``picture`` claim when it is an https link with a host, else None (it becomes avatarUrl)."""
+    if not isinstance(value, str) or len(value) > PICTURE_MAX_LENGTH:
+        return None
+    parts = urlsplit(value)
+    return value if parts.scheme == "https" and parts.hostname else None
