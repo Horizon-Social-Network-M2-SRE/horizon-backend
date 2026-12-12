@@ -245,6 +245,26 @@ bug and is not retried. Both processes export every series from the start, so in
 shows them at 0. Dashboards and alerts should sum over the jobs, for example
 `sum without (job, instance) (rate(feed_fanout_runs_total{result="gave_up"}[5m]))`.
 
+## Feed read
+
+**Read (S3-03, #47).** `GET /feed?limit=20` answers the newest posts of the caller and their accepted
+connections, newest first, each a `Post` like `/posts` returns (hydrated with `with_authors`).
+`cursor` is the position of the newest item: after a reconnect or a `/ws` resync (S3-04),
+`GET /feed?since=<cursor>&limit=20` answers only the posts after it, the oldest of them first in
+Redis, shown newest first, with `hasMore: true` while more remain. A `since` that is not a feed cursor
+is a 422. A post or author deleted since the fan-out is skipped. There is no `before` cursor yet:
+paging back to older posts waits for infinite scroll in the web app.
+
+**Cache-aside rebuild.** The feed is read from `feed:{userId}` (format in `app/feed/keys.py`). If
+`feed:{userId}:built` is missing, the read first rebuilds the feed from MongoDB: the newest 500 posts
+of the caller and their accepted connections (index `author_newest`). The rebuild adds to the sorted
+set and never deletes it, so a post fanned out while it runs is kept, then sets the marker. Accepting a
+connection deletes the marker of both users (#59), so their next read brings in the new connection's
+earlier posts. Each read extends both keys to 7 days.
+
+Metric: `feed_read_total{source="cache|rebuilt"}`; latency is
+`http_request_duration_seconds{handler="/feed"}` (the feed latency SLO in horizon-infrastructure).
+
 ## Container
 
 ```bash
