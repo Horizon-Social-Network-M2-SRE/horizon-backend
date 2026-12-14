@@ -185,6 +185,12 @@ other account was deleted is left out. The indexes `addressee_status` and `reque
 
 Metric: `connections_responses_total{result="accepted|rejected"}` (refused answers are not counted).
 
+**An accept resets both feeds.** The fan-out only brings posts published after the accept, so the
+accept deletes `feed:{id}:built` for both users: their next `GET /feed` rebuilds from MongoDB with
+the new connection's earlier posts. It runs after the accept is stored. If Redis fails at that
+moment the accept still answers 200 (it is stored and can't be answered again); it is logged and
+counted in `connections_feed_resets_total{result="ok|error"}`, and those feeds catch up when they expire.
+
 ## Posts
 
 **Creating and reading (S3-01, #53).** A post is `{_id, authorId, text, createdAt}` in `posts`

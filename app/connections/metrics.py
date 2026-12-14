@@ -15,3 +15,9 @@ for _result in ("sent", "duplicate"):
 RESPONSES = Counter("connections_responses", "Answers to connection requests", ["result"])
 for _result in ("accepted", "rejected"):
     RESPONSES.labels(_result)
+
+# After an accept, both users' feeds are marked for a rebuild (their ``built`` marker is deleted), so
+# the new connection's earlier posts appear. "error": Redis was down, those feeds catch up at expiry.
+FEED_RESETS = Counter("connections_feed_resets", "Feed resets after an accepted request", ["result"])
+for _result in ("ok", "error"):
+    FEED_RESETS.labels(_result)
