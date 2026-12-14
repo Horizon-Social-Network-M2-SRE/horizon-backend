@@ -110,8 +110,8 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
 | `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
 | `GET /connections/requests?direction&limit&cursor` | `ConnectionsPage` of pending requests: `received` (default, to answer) or `sent` | same 422s, and for an unknown `direction` |
-| `POST /posts` | `{text}` → `Post`: `{id, authorId, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters |
-| `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id; 422 for an id that is not one |
+| `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
+| `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id (and if the author's account is gone); 422 for an id that is not one |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -151,7 +151,7 @@ with an incomplete profile is skipped and logged rather than failing the search.
 Metric: `users_search_total{result="results|empty"}`, counted once per search (not per page); latency is
 `http_request_duration_seconds{handler="/users"}`.
 
-Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format.
+Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format: `{"detail": [{"loc", "msg", "type"}]}`, typed as `HTTPValidationError` on every route of the contract, including the 422s the routes raise themselves (`validation_error()` in `app/core/responses.py` keeps a route's own description and the type; a test fails on an untyped 422).
 
 ## Connections
 
@@ -196,6 +196,12 @@ connection, gets the 404 of an unknown post, so the API never says that a post e
 `author_newest` (`authorId 1, createdAt -1, _id -1`) serves the feed rebuild (the newest posts of a
 set of authors, merged in index order, no sort in memory) and a profile's own posts. It is created at
 startup in the background, and by the first post if MongoDB was not ready then.
+
+**The author (#61).** A `Post` carries `author` (`PostAuthor`: id, first and last name, avatar), read
+from `users` at each request, so a name or avatar change shows on every post at once.
+`with_authors()` reads the authors of a list of posts in one query (`$in`) and leaves out a post
+whose author is gone; the feed (#49) can hydrate its page with it, so a post has one shape
+everywhere. In MongoDB a post keeps only `authorId`.
 
 Metric: `posts_created_total`.
 

@@ -9,6 +9,7 @@ from redis.asyncio import Redis
 from app.auth.deps import CurrentUser
 from app.core.db import get_db
 from app.core.redis import get_redis
+from app.core.responses import validation_error
 from app.models.profile import UserType
 from app.users.metrics import SEARCHES
 from app.users.profiles import FieldNotForUserType, ProfileNotFound, load_me, load_public, update_profile
@@ -50,10 +51,10 @@ def _invalid_query(field: str, message: str) -> HTTPException:
     "",
     response_model=SearchPage,
     responses={
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {
-            "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over "
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over "
             "50 characters; unknown type; limit outside 1..50; cursor not from a previous page"
-        }
+        )
     },
 )
 async def search(
@@ -105,9 +106,9 @@ async def read_me(claims: CurrentUser, db: Db, redis: Cache) -> UserMe:
     response_model=UserMe,
     responses={
         **_NO_ACCOUNT,
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {
-            "description": "Invalid field, email or userType sent, or the type-specific field of another type"
-        },
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "Invalid field, email or userType sent, or the type-specific field of another type"
+        ),
     },
 )
 async def update_me(update: ProfileUpdate, claims: CurrentUser, db: Db, redis: Cache) -> UserMe:

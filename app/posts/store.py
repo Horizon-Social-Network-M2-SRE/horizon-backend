@@ -18,11 +18,16 @@ from fastapi import FastAPI
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
+from app.posts.schemas import Post, post_out
+from app.users.store import USERS
 
 logger = logging.getLogger(__name__)
 
 POSTS = "posts"
 AUTHOR_NEWEST_INDEX = "author_newest"
+
+# What a post shows of its author (``PostAuthor``).
+_AUTHOR_FIELDS = {"firstName": 1, "lastName": 1, "avatarUrl": 1}
 
 
 async def ensure_post_indexes(db: AsyncDatabase) -> None:
@@ -77,3 +82,20 @@ async def find_visible_post(db: AsyncDatabase, reader_id: str, post_id: str) -> 
     if post["authorId"] == reader or await _connected(db, post["authorId"], reader):
         return post
     return None
+
+
+async def find_author(db: AsyncDatabase, user_id: str) -> dict[str, Any] | None:
+    """The fields of ``user_id`` that a post shows (``PostAuthor``), or None if the account is gone."""
+    return await db[USERS].find_one({"_id": ObjectId(user_id)}, _AUTHOR_FIELDS)
+
+
+async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]]) -> list[Post]:
+    """The posts with their authors, in the order given. One query for all the authors (``$in``).
+
+    A post whose author no longer exists is left out: there is no name to show, and the account's
+    posts are gone with it. The feed (#49) hydrates its page with this too."""
+    author_ids = list({doc["authorId"] for doc in docs})
+    authors = {}
+    if author_ids:
+        authors = {a["_id"]: a async for a in db[USERS].find({"_id": {"$in": author_ids}}, _AUTHOR_FIELDS)}
+    return [post_out(doc, authors[doc["authorId"]]) for doc in docs if doc["authorId"] in authors]

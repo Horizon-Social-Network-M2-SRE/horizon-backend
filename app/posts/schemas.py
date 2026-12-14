@@ -21,15 +21,38 @@ class NewPost(BaseModel):
     text: PostText = Field(description=f"Trimmed, 1 to {POST_MAX_LENGTH} characters")
 
 
-class Post(BaseModel):
+class PostAuthor(BaseModel):
+    """Who wrote a post, as a post shows it: enough for a name and an avatar, no extra request."""
+
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     id: ObjectIdStr
-    author_id: ObjectIdStr
+    first_name: str
+    last_name: str
+    avatar_url: str | None = None
+
+
+class Post(BaseModel):
+    """A post with its author. The same shape wherever a post appears (``/posts``, the feed of #49)."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: ObjectIdStr
+    author: PostAuthor
     text: str
     created_at: datetime
 
 
-def post_out(doc: dict) -> Post:
-    """The stored document as the API shows it (ids as strings)."""
-    return Post(id=str(doc["_id"]), author_id=str(doc["authorId"]), text=doc["text"], created_at=doc["createdAt"])
+def post_out(doc: dict, author: dict) -> Post:
+    """The stored post and its author's ``users`` document, as the API shows them (ids as strings)."""
+    return Post(
+        id=str(doc["_id"]),
+        author=PostAuthor(
+            id=str(author["_id"]),
+            first_name=author["firstName"],
+            last_name=author["lastName"],
+            avatar_url=author.get("avatarUrl"),
+        ),
+        text=doc["text"],
+        created_at=doc["createdAt"],
+    )

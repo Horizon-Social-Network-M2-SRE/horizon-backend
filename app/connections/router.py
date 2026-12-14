@@ -19,6 +19,7 @@ from app.connections.store import (
     send_request,
 )
 from app.core.db import get_db
+from app.core.responses import validation_error
 from app.users.schemas import ErrorResponse, ObjectIdStr
 
 router = APIRouter(
@@ -49,7 +50,7 @@ _ALREADY = {
             "description": "A request between the two accounts is already pending (sent by either of them), "
             "or they are already connected",
         },
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "userId missing or not an id, or the caller's own id"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("userId missing or not an id, or the caller's own id"),
     },
 )
 async def send(body: ConnectionRequest, claims: CurrentUser, request: Request) -> Connection:
@@ -88,7 +89,7 @@ _ANSWER_ERRORS = {
         "description": "No connection with this id between the caller and someone else",
     },
     status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "The request was already accepted or rejected"},
-    status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "The id is not a connection id"},
+    status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("The id is not a connection id"),
 }
 
 
@@ -124,7 +125,7 @@ async def reject(connection_id: ObjectIdStr, claims: CurrentUser, db: Db) -> Con
 Limit = Annotated[int, Query(ge=1, le=50, description="Items per page")]
 Cursor = Annotated[ObjectIdStr | None, Query(description="nextCursor of the previous page, for the next one")]
 _LIST_ERRORS = {
-    status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "limit outside 1..50, or a cursor that is not an id"}
+    status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("limit outside 1..50, or a cursor that is not an id")
 }
 
 
