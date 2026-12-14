@@ -1,13 +1,15 @@
 """connections module: send a connection request (S2-04), answer it, and list connections and requests (S2-05)."""
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pymongo.asynchronous.database import AsyncDatabase
+from redis.asyncio import Redis
 
 from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser
 from app.connections.lists import Direction, list_connections, list_requests
-from app.connections.metrics import REQUESTS, RESPONSES
+from app.connections.metrics import FEED_RESETS, REQUESTS, RESPONSES
 from app.connections.schemas import Connection, ConnectionRequest, ConnectionsPage, connection_out
 from app.connections.store import (
     AccountNotFound,
@@ -19,8 +21,12 @@ from app.connections.store import (
     send_request,
 )
 from app.core.db import get_db
+from app.core.redis import REDIS_OUTAGE_ERRORS, get_redis
 from app.core.responses import validation_error
+from app.feed.keys import built_key
 from app.users.schemas import ErrorResponse, ObjectIdStr
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/connections",
@@ -108,10 +114,32 @@ async def _answer(db: AsyncDatabase, caller_id: str, connection_id: str, accept:
     return connection_out(doc)
 
 
+async def _reset_feeds(redis: Redis, link: Connection) -> None:
+    """Both users' feeds are rebuilt at their next read, with the new connection's earlier posts.
+
+    The fan-out only brings posts published from now on. Deleting ``feed:{id}:built`` (S3-03, #49)
+    makes the next ``GET /feed`` rebuild from MongoDB, which now sees the accepted link. It runs
+    after the accept is stored: before it, a read in between could rebuild without the new link and
+    set the marker again. The accept is stored and cannot be answered again, so a Redis outage here
+    does not fail it: it is logged and counted, and those feeds catch up when they expire."""
+    try:
+        await redis.delete(built_key(link.requester_id), built_key(link.addressee_id))
+    except REDIS_OUTAGE_ERRORS:
+        FEED_RESETS.labels("error").inc()
+        logger.warning("connection %s accepted, but the two feeds were not reset", link.id, exc_info=True)
+    else:
+        FEED_RESETS.labels("ok").inc()
+
+
 @router.post("/{connection_id}/accept", response_model=Connection, responses=_ANSWER_ERRORS)
-async def accept(connection_id: ObjectIdStr, claims: CurrentUser, db: Db) -> Connection:
+async def accept(
+    connection_id: ObjectIdStr, claims: CurrentUser, db: Db, redis: Annotated[Redis, Depends(get_redis)]
+) -> Connection:
     """Accept a request addressed to the caller: the two users are connected."""
-    return await _answer(db, claims.user_id, connection_id, accept=True)
+    # Each one's feed then shows the other's earlier posts at its next read (S3-03).
+    link = await _answer(db, claims.user_id, connection_id, accept=True)
+    await _reset_feeds(redis, link)
+    return link
 
 
 @router.post("/{connection_id}/reject", response_model=Connection, responses=_ANSWER_ERRORS)
