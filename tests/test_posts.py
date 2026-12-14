@@ -7,7 +7,8 @@ from bson import ObjectId
 from prometheus_client import REGISTRY
 
 from app.posts.schemas import POST_MAX_LENGTH
-from app.posts.store import AUTHOR_NEWEST_INDEX, POSTS
+from app.posts.store import AUTHOR_NEWEST_INDEX, POSTS, with_authors
+from app.users.store import USERS
 from tests.test_connections_answer import STAFF
 from tests.test_connections_send import _send, started  # noqa: F401
 from tests.test_profiles import STUDENT, TEACHER, _sign_up
@@ -62,7 +63,7 @@ def test_a_post_is_stored_and_returned(started, ada):  # noqa: F811
     response = _post(started, headers, "  Hello Horizon  ")
     assert response.status_code == 201, response.text
     body = response.json()
-    assert body["authorId"] == ada_id
+    assert body["author"] == {"id": ada_id, "firstName": "Ada", "lastName": "Lovelace", "avatarUrl": None}
     assert body["text"] == "Hello Horizon"  # trimmed
 
     stored = _stored(started, body["id"])
@@ -171,3 +172,69 @@ def test_a_post_id_must_be_an_object_id(started, ada):  # noqa: F811
 @pytest.mark.parametrize(("method", "path"), [("POST", "/posts"), ("GET", "/posts/6b0b8e4c90f036645dc31e47")])
 def test_posts_need_a_token(client, method, path):
     assert client.request(method, path, json={"text": "hi"}).status_code == 401
+
+
+# ---------- the author (#61, horizon-web #50) ----------
+
+
+def _users(client):
+    return client.app.state.db[USERS]
+
+
+def test_a_post_shows_its_authors_current_name_and_avatar(started, ada, alan):  # noqa: F811
+    (ada_id, ada_headers), (_, alan_headers) = ada, alan
+    _link(started, ada, alan, verb="accept")
+    post_id = _post(started, ada_headers).json()["id"]
+    started.patch(
+        "/users/me", json={"firstName": "Augusta", "avatarUrl": "https://example.com/ada.png"}, headers=ada_headers
+    )
+
+    author = _read(started, alan_headers, post_id).json()["author"]  # read by a connection
+    assert author == {
+        "id": ada_id,
+        "firstName": "Augusta",  # read at each request, never copied into the post
+        "lastName": "Lovelace",
+        "avatarUrl": "https://example.com/ada.png",
+    }
+
+
+def test_a_post_whose_author_is_gone_is_a_404(started, ada):  # noqa: F811
+    ada_id, headers = ada
+    post_id = _post(started, headers).json()["id"]
+    started.portal.call(_users(started).delete_one, {"_id": ObjectId(ada_id)})
+    response = _read(started, headers, post_id)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Post not found"}
+
+
+def test_an_account_that_is_gone_cannot_post(started, ada):  # noqa: F811
+    ada_id, headers = ada
+    started.portal.call(_users(started).delete_one, {"_id": ObjectId(ada_id)})
+    response = _post(started, headers)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "User not found"}
+    assert started.portal.call(started.app.state.db[POSTS].count_documents, {}) == 0  # nothing stored
+
+
+def test_the_authors_of_many_posts_are_read_in_one_query(started, ada, alan, monkeypatch):  # noqa: F811
+    (_, ada_headers), (alan_id, alan_headers) = ada, alan
+    ids = [_post(started, ada_headers, "one").json()["id"], _post(started, alan_headers, "two").json()["id"]]
+    ids.append(_post(started, ada_headers, "three").json()["id"])
+    docs = [_stored(started, post_id) for post_id in ids]
+    started.portal.call(_users(started).delete_one, {"_id": ObjectId(alan_id)})
+
+    db = started.app.state.db
+    queries = []
+    real_find = type(db[USERS]).find
+
+    def counting_find(collection, *args, **kwargs):
+        if collection.name == USERS:
+            queries.append(args)
+        return real_find(collection, *args, **kwargs)
+
+    monkeypatch.setattr(type(db[USERS]), "find", counting_find)
+    posts = started.portal.call(with_authors, db, docs)
+
+    assert len(queries) == 1
+    assert [post.text for post in posts] == ["one", "three"]  # in order, alan's post left out
+    assert started.portal.call(with_authors, db, []) == []

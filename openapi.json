@@ -691,7 +691,14 @@
             }
           },
           "422": {
-            "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over 50 characters; unknown type; limit outside 1..50; cursor not from a previous page"
+            "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over 50 characters; unknown type; limit outside 1..50; cursor not from a previous page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -849,7 +856,14 @@
             }
           },
           "422": {
-            "description": "Invalid field, email or userType sent, or the type-specific field of another type"
+            "description": "Invalid field, email or userType sent, or the type-specific field of another type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1035,7 +1049,14 @@
             }
           },
           "422": {
-            "description": "userId missing or not an id, or the caller's own id"
+            "description": "userId missing or not an id, or the caller's own id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       },
@@ -1121,7 +1142,14 @@
             }
           },
           "422": {
-            "description": "limit outside 1..50, or a cursor that is not an id"
+            "description": "limit outside 1..50, or a cursor that is not an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -1216,7 +1244,14 @@
             }
           },
           "422": {
-            "description": "The id is not a connection id"
+            "description": "The id is not a connection id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -1311,7 +1346,14 @@
             }
           },
           "422": {
-            "description": "The id is not a connection id"
+            "description": "The id is not a connection id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -1415,7 +1457,14 @@
             }
           },
           "422": {
-            "description": "limit outside 1..50, or a cursor that is not an id"
+            "description": "limit outside 1..50, or a cursor that is not an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -1469,8 +1518,25 @@
               }
             }
           },
+          "404": {
+            "description": "The account no longer exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "text missing, empty once trimmed, or over 1000 characters"
+            "description": "text missing, empty once trimmed, or over 1000 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1550,7 +1616,14 @@
             }
           },
           "422": {
-            "description": "The id is not a post id"
+            "description": "The id is not a post id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
         }
       }
@@ -1933,13 +2006,8 @@
               "6b0b8e4c90f036645dc31e47"
             ]
           },
-          "authorId": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{24}$",
-            "title": "Authorid",
-            "examples": [
-              "6b0b8e4c90f036645dc31e47"
-            ]
+          "author": {
+            "$ref": "#/components/schemas/PostAuthor"
           },
           "text": {
             "type": "string",
@@ -1954,11 +2022,51 @@
         "type": "object",
         "required": [
           "id",
-          "authorId",
+          "author",
           "text",
           "createdAt"
         ],
-        "title": "Post"
+        "title": "Post",
+        "description": "A post with its author. The same shape wherever a post appears (``/posts``, the feed of #49)."
+      },
+      "PostAuthor": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Id",
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ]
+          },
+          "firstName": {
+            "type": "string",
+            "title": "Firstname"
+          },
+          "lastName": {
+            "type": "string",
+            "title": "Lastname"
+          },
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatarurl"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "firstName",
+          "lastName"
+        ],
+        "title": "PostAuthor",
+        "description": "Who wrote a post, as a post shows it: enough for a name and an avatar, no extra request."
       },
       "ProfileUpdate": {
         "properties": {

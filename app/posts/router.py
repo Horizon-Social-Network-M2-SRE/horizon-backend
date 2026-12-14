@@ -7,10 +7,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser
 from app.core.db import get_db
+from app.core.responses import validation_error
 from app.feed.fanout import queue_fan_out
 from app.posts.metrics import CREATED
 from app.posts.schemas import NewPost, Post, post_out
-from app.posts.store import create_post, find_visible_post
+from app.posts.store import create_post, find_author, find_visible_post, with_authors
 from app.users.schemas import ErrorResponse, ObjectIdStr
 
 router = APIRouter(
@@ -30,17 +31,22 @@ Db = Annotated[AsyncDatabase, Depends(get_db)]
     status_code=status.HTTP_201_CREATED,
     response_model=Post,
     responses={
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {
-            "description": "text missing, empty once trimmed, or over 1000 characters"
-        }
+        status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "The account no longer exists"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "text missing, empty once trimmed, or over 1000 characters"
+        ),
     },
 )
 async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
     """Publish a plain-text post. Its author and their connections can read it."""
+    # The author first: a token can outlive its account, and a post must never be stored without one.
+    author = await find_author(request.app.state.db, claims.user_id)
+    if author is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     doc = await create_post(request.app, claims.user_id, body.text)
     CREATED.inc()
     await queue_fan_out(request.app, str(doc["_id"]))  # into the feeds after this answer (S3-02)
-    return post_out(doc)
+    return post_out(doc, author)
 
 
 @router.get(
@@ -51,12 +57,13 @@ async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
             "model": ErrorResponse,
             "description": "No post with this id that the caller may read (only its author and their connections)",
         },
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "The id is not a post id"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("The id is not a post id"),
     },
 )
 async def read(post_id: ObjectIdStr, claims: CurrentUser, db: Db) -> Post:
     """A post, for its author and the author's connections. Anyone else gets the 404 of a missing post."""
     doc = await find_visible_post(db, claims.user_id, post_id)
-    if doc is None:
+    posts = await with_authors(db, [doc]) if doc is not None else []
+    if not posts:  # missing, not readable by the caller, or its author's account is gone
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-    return post_out(doc)
+    return posts[0]
