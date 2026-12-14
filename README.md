@@ -271,6 +271,46 @@ earlier posts. Each read extends both keys to 7 days.
 Metric: `feed_read_total{source="cache|rebuilt"}`; latency is
 `http_request_duration_seconds{handler="/feed"}` (the feed latency SLO in horizon-infrastructure).
 
+## Live feed
+
+**WebSocket `/ws` with Redis pub/sub (S3-04, decision 7).** A signed-in client opens `/ws` (through the
+gateway: `ws://localhost:8080/ws`) and is told about every new post in its feed, whichever api replica
+it is connected to (`app/feed/live.py`):
+
+- The fan-out publishes, after each feed write and in the same pipeline, one event on
+  `live:user:{userId}`. Each api process subscribes to the channels of the users with a socket open on
+  it (one pub/sub connection per process) and forwards the events to their sockets.
+- An event is a nudge, not the post:
+  `{"type": "feed.post", "postId": "…", "authorId": "…", "createdAt": "2026-12-14T10:00:00.123000Z"}`.
+  The client reads the post with `GET /feed?since=<cursor>` (S3-03). A retried fan-out can send the
+  same event twice: deduplicate by `postId`.
+- `{"type": "resync"}`: this replica lost Redis for a while and events may be missing. Catch up with
+  `GET /feed?since=<cursor>`. Same after any reconnect: pub/sub keeps nothing for a closed socket.
+
+**Authentication at the handshake**, like any protected route (valid, unexpired, not signed out). A
+browser cannot set headers on a WebSocket, so it sends the access token as a subprotocol, never in the
+URL (which ends up in access logs):
+
+```js
+new WebSocket("/ws", ["horizon.v1", `bearer.${accessToken}`]);
+```
+
+The server answers with the `horizon.v1` subprotocol. Other clients may send `Authorization: Bearer
+<token>` instead. A browser never sees the HTTP status of a refused handshake (only close code 1006),
+so a refused socket is accepted and closed at once, before anything is subscribed, with a code the
+client can act on:
+
+| Close code | Meaning | Client |
+|---|---|---|
+| `4401` | Missing, invalid or signed-out token, or it expired while open | Refresh the token, reconnect, catch up |
+| `1013` | This replica cannot reach Redis | Retry after a few seconds, catch up |
+| `1001` | The api is stopping | Reconnect, catch up |
+
+The client sends nothing; a socket that does not read for 5 seconds is closed.
+
+Metrics: `live_sockets` (open on this process), `live_handshakes_total{result="ok|unauthorized|unavailable"}`,
+`live_events_sent_total{type="feed.post|resync"}`. `feed_delivery_seconds` (post saved to socket push) is #48.
+
 ## Container
 
 ```bash

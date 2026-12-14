@@ -27,6 +27,7 @@ from redis.asyncio import Redis
 
 from app.connections.store import accepted_connection_ids
 from app.feed.keys import FEED_MAX_POSTS, FEED_TTL_SECONDS, feed_key, to_score
+from app.feed.live import live_channel, post_event
 from app.posts.store import POSTS
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ async def fan_out_post(db: AsyncDatabase, redis: Redis, post_id: str) -> int | N
     if post is None:
         return None
     member, score = str(post["_id"]), to_score(post["createdAt"])
+    event = post_event(member, str(post["authorId"]), post["createdAt"])  # S3-04: the live push
     targets = [post["authorId"], *await accepted_connection_ids(db, post["authorId"])]
     for start in range(0, len(targets), FANOUT_BATCH):
         pipe = redis.pipeline(transaction=False)
@@ -79,6 +81,8 @@ async def fan_out_post(db: AsyncDatabase, redis: Redis, post_id: str) -> int | N
             # NX: a key created here (its user has not read their feed yet) expires like any feed,
             # and the TTL of an active reader's feed, which the read path extends, is left alone.
             pipe.expire(key, FEED_TTL_SECONDS, nx=True)
+            # After the write, so a client that reads its feed on this event finds the post.
+            pipe.publish(live_channel(str(user_id)), event)
         await pipe.execute()
     return len(targets)
 

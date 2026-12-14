@@ -11,6 +11,8 @@ from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
 from app.core.redis import create_redis, install_redis_error_handler
 from app.feed.fanout import create_fan_out
+from app.feed.live import LiveHub
+from app.feed.live import router as live_router
 from app.modules import MODULE_ROUTERS
 from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
@@ -25,6 +27,7 @@ async def lifespan(app: FastAPI):
     app.state.db = mongo[settings.mongodb_db]
     app.state.redis = redis
     app.state.fanout = create_fan_out(app, settings.fanout_mode, settings.redis_url)
+    app.state.live = LiveHub(redis)
     app.state.user_indexes_ready = False
     indexes = asyncio.create_task(ensure_user_indexes_at_startup(app))
     app.state.users_startup_task = indexes  # awaited by tests that must not race it
@@ -42,6 +45,7 @@ async def lifespan(app: FastAPI):
             with suppress(asyncio.CancelledError):
                 await task
         await app.state.fanout.close()
+        await app.state.live.close()
         await redis.aclose()
         await mongo.close()
 
@@ -61,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else None
     )
     app.include_router(health_router)
+    app.include_router(live_router)  # /ws (S3-04): at the root, where the gateway sends WebSockets
     for router in MODULE_ROUTERS:
         app.include_router(router)
     install_redis_error_handler(app)
