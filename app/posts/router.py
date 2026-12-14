@@ -7,6 +7,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser
 from app.core.db import get_db
+from app.feed.fanout import queue_fan_out
 from app.posts.metrics import CREATED
 from app.posts.schemas import NewPost, Post, post_out
 from app.posts.store import create_post, find_visible_post
@@ -38,6 +39,7 @@ async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
     """Publish a plain-text post. Its author and their connections can read it."""
     doc = await create_post(request.app, claims.user_id, body.text)
     CREATED.inc()
+    await queue_fan_out(request.app, str(doc["_id"]))  # into the feeds after this answer (S3-02)
     return post_out(doc)
 
 

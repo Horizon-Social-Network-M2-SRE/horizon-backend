@@ -48,7 +48,8 @@ def _now() -> datetime:
 
 
 async def create_post(app: FastAPI, author_id: str, text: str) -> dict[str, Any]:
-    """Stores the post and returns the stored document. S3-02 sends it to the connections' feeds."""
+    """Stores the post and returns the stored document. The route then hands it to the fan-out
+    (``app.feed.fanout``, S3-02), which adds it to the feeds."""
     db: AsyncDatabase = app.state.db
     if not getattr(app.state, "post_indexes_ready", False):
         await ensure_post_indexes(db)
