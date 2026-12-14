@@ -223,8 +223,21 @@ If the post cannot be queued (broker down), it stays stored, `POST /posts` still
 feeds see it at their next rebuild (S3-03).
 
 Metrics (on the api's `/metrics` in `inline` mode, on the worker's `:9101/metrics` in `celery` mode):
-`feed_fanout_runs_total{result="ok|no_post|error"}`, `feed_fanout_duration_seconds`,
-`feed_fanout_feeds` (feeds written per post), and on the api `feed_fanout_not_queued_total`.
+
+- `feed_fanout_runs_total{result}`:
+  - `ok`: the post reached its feeds;
+  - `no_post`: the post was deleted in between;
+  - `error`: one failed **attempt**, which the worker may retry;
+  - `gave_up`: one **post** that reached none of its feeds. In `celery` mode that means its retries
+    (5, backoff up to 30 s) ran out, or its error is not an outage; in `inline` mode it is any error.
+    Those feeds catch up at their next rebuild. **Alert on `gave_up`, not on `error`.**
+- `feed_fanout_duration_seconds` and `feed_fanout_feeds` (feeds written per post).
+- On the api: `feed_fanout_not_queued_total`, for posts stored but never handed to the fan-out.
+
+The worker retries a Redis or MongoDB outage (`RETRYABLE` in `app/worker.py`); any other error is a
+bug and is not retried. Both processes export every series from the start, so in `celery` mode the api
+shows them at 0. Dashboards and alerts should sum over the jobs, for example
+`sum without (job, instance) (rate(feed_fanout_runs_total{result="gave_up"}[5m]))`.
 
 ## Container
 

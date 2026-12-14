@@ -6,6 +6,9 @@ import time
 import pytest
 from bson import ObjectId
 from prometheus_client import REGISTRY
+from pymongo.errors import AutoReconnect
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app import worker
 from app.feed import fanout
@@ -228,3 +231,73 @@ def test_the_worker_task_fans_out(started, settings, ada, alan, monkeypatch):  #
     finally:
         worker.close()
     assert [member for member, _ in _feed(started, alan[0])] == [post_id]
+
+
+# ---------- what the worker retries, and what counts as lost (#63) ----------
+
+
+def _flaky(monkeypatch, *errors):
+    """The task body raises ``errors`` one per attempt, then succeeds. Returns the attempt count."""
+    attempts = []
+
+    async def body(post_id):
+        attempts.append(post_id)
+        if len(attempts) <= len(errors):
+            raise errors[len(attempts) - 1]
+        return 2
+
+    monkeypatch.setattr(worker, "_fan_out", body)
+    return attempts
+
+
+def _run_task(post_id="6b0b8e4c90f036645dc31e47"):
+    """Runs the task as the worker does, retries included (eagerly, without the countdown)."""
+    try:
+        return worker.fan_out.apply(args=[post_id]).get()  # get() raises the final error
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize(
+    "outage", [RedisConnectionError("refused"), RedisTimeoutError("timeout"), AutoReconnect("primary stepped down")]
+)
+def test_an_outage_is_retried_until_it_passes(monkeypatch, outage):
+    attempts = _flaky(monkeypatch, outage, outage)
+    before = _runs("gave_up")
+    assert _run_task() == 2
+    assert len(attempts) == 3
+    assert _runs("gave_up") == before
+
+
+def test_an_error_that_is_not_an_outage_is_not_retried(monkeypatch):
+    attempts = _flaky(monkeypatch, KeyError("authorId"))
+    before = _runs("gave_up")
+    with pytest.raises(KeyError):
+        _run_task()
+    assert len(attempts) == 1
+    assert _runs("gave_up") == before + 1  # the post reached no feed
+
+
+def test_after_the_last_retry_the_post_counts_as_lost(monkeypatch):
+    attempts = _flaky(monkeypatch, *[RedisConnectionError("refused")] * (worker.fan_out.max_retries + 1))
+    before = _runs("gave_up")
+    with pytest.raises(RedisConnectionError):
+        _run_task()
+    assert len(attempts) == worker.fan_out.max_retries + 1  # the first try and 5 retries
+    assert _runs("gave_up") == before + 1  # one post, however many attempts
+
+
+def test_inline_mode_gives_up_at_the_first_error(started, ada, monkeypatch):  # noqa: F811
+    async def broken(*_):
+        raise RedisConnectionError("refused")
+
+    monkeypatch.setattr(fanout, "fan_out_post", broken)
+    before_error, before_lost = _runs("error"), _runs("gave_up")
+    _post(started, ada[1])
+    _drain(started)
+    assert (_runs("error"), _runs("gave_up")) == (before_error + 1, before_lost + 1)
+
+
+@pytest.mark.parametrize("result", ["ok", "no_post", "error", "gave_up"])
+def test_every_result_is_exported_from_the_start(result):
+    assert REGISTRY.get_sample_value("feed_fanout_runs_total", {"result": result}) is not None

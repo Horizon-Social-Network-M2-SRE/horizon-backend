@@ -14,7 +14,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from celery import Celery
+from celery import Celery, Task
 from celery.signals import worker_init, worker_shutdown
 from prometheus_client import start_http_server
 from pymongo import AsyncMongoClient
@@ -25,7 +25,7 @@ from redis.asyncio import Redis
 from app.core.config import get_settings
 from app.core.db import create_mongo_client
 from app.core.redis import REDIS_OUTAGE_ERRORS, create_redis
-from app.feed.fanout import FANOUT_TASK, measured_fan_out
+from app.feed.fanout import FANOUT_RUNS, FANOUT_TASK, measured_fan_out
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,16 @@ async def _fan_out(post_id: str) -> int | None:
     return await measured_fan_out(clients.db, clients.redis, post_id)
 
 
+class _FanOutTask(Task):
+    def on_failure(self, exc, task_id, args, kwargs, einfo) -> None:
+        """The task failed for good: retries exhausted, or an error that is not retried. The post
+        reached none of its feeds; they catch up at their next rebuild (S3-03)."""
+        FANOUT_RUNS.labels("gave_up").inc()
+        logger.error("fan-out of post %s gave up: %r", args[0] if args else "?", exc)
+
+
 @celery_app.task(
+    base=_FanOutTask,
     name=FANOUT_TASK,
     autoretry_for=RETRYABLE,
     retry_backoff=True,
