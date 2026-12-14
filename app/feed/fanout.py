@@ -17,7 +17,6 @@ idempotent (``ZADD`` of the same member and score), so a retried task leaves one
 import asyncio
 import logging
 import time
-from contextlib import suppress
 from typing import Protocol
 
 from bson import ObjectId
@@ -39,7 +38,16 @@ FANOUT_BATCH = 500
 FANOUT_TASK = "feed.fan_out"
 
 # Exposed by the api (inline mode) or by the worker (celery mode), for S3-05 (#48).
-FANOUT_RUNS = Counter("feed_fanout_runs", "Fan-out runs by result: ok, no_post (deleted), error", ["result"])
+# result: ok; no_post (deleted in between); error (one failed attempt, the worker may retry it);
+# gave_up (the post did not reach its feeds: retries exhausted, an error not retried, or any error
+# in inline mode). Alert on gave_up, not on error.
+FANOUT_RUNS = Counter(
+    "feed_fanout_runs",
+    "Fan-out runs by result: ok, no_post (deleted), error (an attempt), gave_up (a post)",
+    ["result"],
+)
+for _result in ("ok", "no_post", "error", "gave_up"):
+    FANOUT_RUNS.labels(_result)
 FANOUT_SECONDS = Histogram(
     "feed_fanout_duration_seconds",
     "Time to write one post into all its feeds",
@@ -114,10 +122,11 @@ class InlineFanOut:
 
     async def _run(self, post_id: str) -> None:
         state = self._app.state
-        # Already counted and logged by measured_fan_out. No retry in this mode: the feeds catch up
-        # at their next rebuild.
-        with suppress(Exception):
+        try:
             await measured_fan_out(state.db, state.redis, post_id)
+        except Exception:  # noqa: BLE001 - logged by measured_fan_out; the feeds catch up at their rebuild
+            # No retry in this mode: the first error is final.
+            FANOUT_RUNS.labels("gave_up").inc()
 
     async def drain(self) -> None:
         """Waits for the fan-outs in progress (shutdown, tests)."""
