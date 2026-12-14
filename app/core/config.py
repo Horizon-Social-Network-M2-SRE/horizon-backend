@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +14,13 @@ class Settings(BaseSettings):
     mongodb_uri: str = "mongodb://localhost:27017"
     mongodb_db: str = "horizon"
     redis_url: str = "redis://localhost:6379/0"
+
+    # Fan-out of new posts to the feeds (S3-02, decision 2). "celery": queued on Redis, run by the
+    # worker (app.worker). "inline": run by the api itself, the fallback, and the default until the
+    # worker runs in every environment.
+    fanout_mode: Literal["inline", "celery"] = "inline"
+    # Where the worker serves its own /metrics (the api serves its own on /metrics).
+    worker_metrics_port: int = 9101
 
     # Auth. No default on purpose: the repository is public, so a built-in secret would let
     # anyone forge tokens. The app refuses to start without JWT_SECRET (>= 32 chars).

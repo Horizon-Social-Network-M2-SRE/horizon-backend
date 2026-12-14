@@ -184,3 +184,17 @@ async def answer_request(db: AsyncDatabase, caller_id: str, link_id: str, accept
     if current.get("addresseeId") != caller:
         raise NotTheAddressee(link_id)
     raise AlreadyAnswered(str(current.get("status")))
+
+
+# ---------- S3-02: who a post goes to ----------
+
+
+async def accepted_connection_ids(db: AsyncDatabase, user_id: str | ObjectId) -> list[ObjectId]:
+    """The accounts with an accepted connection to ``user_id``, in either direction. Pending and
+    rejected links are left out. Served by the ``requester_status`` and ``addressee_status`` indexes."""
+    me = ObjectId(user_id)
+    cursor = db[CONNECTIONS].find(
+        {"status": ConnectionStatus.ACCEPTED.value, "$or": [{"requesterId": me}, {"addresseeId": me}]},
+        {"requesterId": 1, "addresseeId": 1},
+    )
+    return [doc["addresseeId"] if doc["requesterId"] == me else doc["requesterId"] async for doc in cursor]

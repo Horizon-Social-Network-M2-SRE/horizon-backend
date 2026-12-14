@@ -197,9 +197,34 @@ connection, gets the 404 of an unknown post, so the API never says that a post e
 set of authors, merged in index order, no sort in memory) and a profile's own posts. It is created at
 startup in the background, and by the first post if MongoDB was not ready then.
 
-The fan-out to the connections' feeds (S3-02) starts from `POST /posts`.
-
 Metric: `posts_created_total`.
+
+## Feed fan-out
+
+**Fan-out on write (S3-02, #55).** After `POST /posts` stores a post, its id goes to the fan-out and
+the route answers 201 without waiting. The fan-out adds the post to the Redis feed of the author and of
+every accepted connection (`app/feed/fanout.py`), in the format agreed on #49 (`app/feed/keys.py`):
+`ZADD feed:{userId} <createdAt ms> <postId>`, trim to the newest 500, then `EXPIRE feed:{userId} 604800 NX`
+so a feed created here expires and an active reader's TTL is left alone. It writes to every feed, built
+or not, and is idempotent, so a retry leaves one entry. Feeds are written in pipelines of 500.
+
+`FANOUT_MODE` picks where it runs (decision 2):
+
+- `inline` (default): the api runs it after the answer, in the same process. The fallback, and what runs
+  until the worker is in every environment.
+- `celery`: the api queues the post id on Redis (the broker) and the worker runs it, with retries on a
+  Redis or MongoDB outage. Start the worker from the same image and environment:
+
+  ```bash
+  celery -A app.worker worker --pool solo --loglevel INFO
+  ```
+
+If the post cannot be queued (broker down), it stays stored, `POST /posts` still answers 201, and the
+feeds see it at their next rebuild (S3-03).
+
+Metrics (on the api's `/metrics` in `inline` mode, on the worker's `:9101/metrics` in `celery` mode):
+`feed_fanout_runs_total{result="ok|no_post|error"}`, `feed_fanout_duration_seconds`,
+`feed_fanout_feeds` (feeds written per post), and on the api `feed_fanout_not_queued_total`.
 
 ## Container
 

@@ -10,6 +10,7 @@ from app.core.db import create_mongo_client
 from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
 from app.core.redis import create_redis, install_redis_error_handler
+from app.feed.fanout import create_fan_out
 from app.modules import MODULE_ROUTERS
 from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI):
     app.state.mongo = mongo
     app.state.db = mongo[settings.mongodb_db]
     app.state.redis = redis
+    app.state.fanout = create_fan_out(app, settings.fanout_mode, settings.redis_url)
     app.state.user_indexes_ready = False
     indexes = asyncio.create_task(ensure_user_indexes_at_startup(app))
     app.state.users_startup_task = indexes  # awaited by tests that must not race it
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        await app.state.fanout.close()
         await redis.aclose()
         await mongo.close()
 
