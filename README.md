@@ -259,7 +259,7 @@ paging back to older posts waits for infinite scroll in the web app.
 `feed:{userId}:built` is missing, the read first rebuilds the feed from MongoDB: the newest 500 posts
 of the caller and their accepted connections (index `author_newest`). The rebuild adds to the sorted
 set and never deletes it, so a post fanned out while it runs is kept, then sets the marker. Accepting a
-connection deletes the marker of both users (#59), so their next read brings in the new connection's
+connection deletes the marker of both users (#59, PR #60), so their next read brings in the new connection's
 earlier posts. Each read extends both keys to 7 days.
 
 Metric: `feed_read_total{source="cache|rebuilt"}`; latency is
