@@ -1,47 +1,24 @@
 """A user's feed in Redis (S3-03): read, cache-aside rebuild from MongoDB, ``since`` cursor.
 
-Contract with the fan-out (S3-02), proposed here:
-
-- ``feed:{userId}`` is a sorted set. Member: the post id (24 hex characters). Score: the post's
-  ``createdAt`` in Unix milliseconds. Redis orders equal scores by member, and ObjectIds grow with
-  time, so (score, member) is a total order, newest last.
-- The fan-out adds a new post with ``ZADD feed:{id} <ms> <postId>`` for every connection, then trims
-  with ``ZREMRANGEBYRANK feed:{id} 0 -(FEED_MAX_POSTS + 1)``. It does not need to check anything else.
-- ``feed:{userId}:built`` marks a feed rebuilt from MongoDB. Without it the sorted set may hold only
-  what the fan-out added since it expired, so the reader rebuilds first. The rebuild adds to the set
-  (never deletes it), so a post fanned out during the rebuild is kept.
+The format is the one agreed on #49 and written by the fan-out (``app.feed.keys``, S3-02).
+``feed:{userId}:built`` marks a feed rebuilt from MongoDB. Without it the sorted set may hold only
+what the fan-out added since it expired, so the reader rebuilds first. The rebuild adds to the set
+(never deletes it), so a post fanned out during the rebuild is kept. Accepting a connection deletes
+the marker of both users (#59), so their next read brings in the new connection's earlier posts.
 """
 
 import base64
 import binascii
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 from redis.asyncio import Redis
 
-from app.connections.store import CONNECTIONS, ConnectionStatus
+from app.connections.store import accepted_connection_ids
+from app.feed.keys import FEED_MAX_POSTS, FEED_TTL_SECONDS, built_key, feed_key, to_score
 from app.feed.metrics import FEED_READS
 from app.posts.store import POSTS
-
-FEED_MAX_POSTS = 500
-FEED_TTL_SECONDS = 7 * 24 * 3600
-
-
-def feed_key(user_id: str) -> str:
-    return f"feed:{user_id}"
-
-
-def built_key(user_id: str) -> str:
-    return f"feed:{user_id}:built"
-
-
-def to_score(created_at: datetime) -> int:
-    """Unix milliseconds. MongoDB returns naive datetimes, which are UTC."""
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=UTC)
-    return int(created_at.timestamp() * 1000)
 
 
 class InvalidCursor(ValueError):
@@ -77,19 +54,10 @@ class FeedSlice:
     has_more: bool  # with since: newer posts remain after this slice
 
 
-async def connection_ids(db: AsyncDatabase, user_id: ObjectId) -> list[ObjectId]:
-    """Accounts with an accepted connection to ``user_id``, in either direction."""
-    cursor = db[CONNECTIONS].find(
-        {"status": ConnectionStatus.ACCEPTED, "$or": [{"requesterId": user_id}, {"addresseeId": user_id}]},
-        {"requesterId": 1, "addresseeId": 1},
-    )
-    return [doc["addresseeId"] if doc["requesterId"] == user_id else doc["requesterId"] async for doc in cursor]
-
-
 async def rebuild_feed(db: AsyncDatabase, redis: Redis, user_id: str) -> None:
     """The newest posts of the user and their connections, added to ``feed:{id}``, then marked built."""
     me = ObjectId(user_id)
-    authors = [me, *await connection_ids(db, me)]
+    authors = [me, *await accepted_connection_ids(db, me)]
     cursor = (
         db[POSTS]
         .find({"authorId": {"$in": authors}}, {"createdAt": 1})
