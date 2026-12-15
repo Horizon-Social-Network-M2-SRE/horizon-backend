@@ -7,8 +7,12 @@ import pytest
 from bson import ObjectId
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
-from app.feed.store import FEED_TTL_SECONDS, FeedPosition, InvalidCursor, built_key, feed_key, to_score
+from app.feed.keys import FEED_TTL_SECONDS, built_key, feed_key, to_score
+from app.feed.store import FeedPosition, InvalidCursor
 from app.posts.store import POSTS
+from tests.test_connections_send import started  # noqa: F401
+from tests.test_posts import _link
+from tests.test_posts import _post as _post_route
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
@@ -63,7 +67,8 @@ def _texts(page):
 
 
 @pytest.fixture
-def people(services_client):
+def people(started):  # noqa: F811 - waits for the startup indexes, so the database is not dropped under them
+    services_client = started
     ada = _sign_up(services_client, _person("Ada", "ada@example.com"))
     alan = _sign_up(services_client, _person("Alan", "alan@example.com"))
     eve = _sign_up(services_client, _person("Eve", "eve@example.com"))
@@ -90,6 +95,23 @@ def test_missing_feed_is_rebuilt_from_mongodb(services_client, people):
     redis = services_client.app.state.redis
     assert _call(services_client, redis.zcard, feed_key(ada)) == 3
     assert 0 < _call(services_client, redis.ttl, built_key(ada)) <= FEED_TTL_SECONDS
+
+
+def test_a_post_reaches_a_connection_s_feed_through_the_real_routes(started):  # noqa: F811
+    """End to end: POST /posts, the inline fan-out (S3-02), then GET /feed and its since cursor."""
+    ada = _sign_up(started, _person("Ada", "ada@example.com"))
+    alan = _sign_up(started, _person("Alan", "alan@example.com"))
+    _link(started, ada, alan, verb="accept")
+    first = _post_route(started, alan[1], "first").json()
+    started.portal.call(started.app.state.fanout.drain)
+    page = started.get("/feed", headers=ada[1]).json()
+    assert [item["id"] for item in page["items"]] == [first["id"]]
+    assert page["items"][0] == first  # the same Post shape as /posts
+
+    second = _post_route(started, alan[1], "second").json()
+    started.portal.call(started.app.state.fanout.drain)
+    caught_up = started.get("/feed", params={"since": page["cursor"]}, headers=ada[1]).json()
+    assert [item["id"] for item in caught_up["items"]] == [second["id"]]
 
 
 def test_pending_and_rejected_connections_are_not_in_the_feed(services_client, people):
