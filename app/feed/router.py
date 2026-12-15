@@ -1,6 +1,5 @@
 """feed module: GET /feed, the newest posts of the caller and their connections (S3-03)."""
 
-from datetime import datetime
 from typing import Annotated
 
 from bson import ObjectId
@@ -13,10 +12,11 @@ from redis.asyncio import Redis
 from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser
 from app.core.db import get_db
 from app.core.redis import get_redis
+from app.core.responses import validation_error
 from app.feed.store import FeedPosition, InvalidCursor, read_feed
-from app.posts.store import POSTS
-from app.users.schemas import ErrorResponse, ObjectIdStr
-from app.users.store import USERS
+from app.posts.schemas import Post
+from app.posts.store import POSTS, with_authors
+from app.users.schemas import ErrorResponse
 
 CURSOR_MAX_LENGTH = 64
 
@@ -30,26 +30,10 @@ router = APIRouter(
 )
 
 
-class _Camel(BaseModel):
+class FeedPage(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-
-class FeedAuthor(_Camel):
-    id: ObjectIdStr
-    first_name: str
-    last_name: str
-    avatar_url: str | None = None
-
-
-class FeedItem(_Camel):
-    id: ObjectIdStr
-    author: FeedAuthor
-    text: str
-    created_at: datetime
-
-
-class FeedPage(_Camel):
-    items: list[FeedItem] = Field(description="Newest first")
+    items: list[Post] = Field(description="Newest first, each as `/posts` shows it")
     cursor: str | None = Field(
         description="Position of the newest item, to pass as `since` on the next call (after a reconnect). "
         "The `since` given when there is nothing newer; null for an empty feed."
@@ -57,41 +41,18 @@ class FeedPage(_Camel):
     has_more: bool = Field(description="With `since`: newer posts remain, call again with this cursor")
 
 
-async def _hydrate(db: AsyncDatabase, post_ids: list[str]) -> list[FeedItem]:
-    """Posts and their authors, in the feed's order. A post or author deleted since the fan-out is skipped."""
-    posts = {doc["_id"]: doc async for doc in db[POSTS].find({"_id": {"$in": [ObjectId(p) for p in post_ids]}})}
-    author_ids = list({doc["authorId"] for doc in posts.values()})
-    authors = {
-        doc["_id"]: doc
-        async for doc in db[USERS].find({"_id": {"$in": author_ids}}, {"firstName": 1, "lastName": 1, "avatarUrl": 1})
-    }
-    items = []
-    for post_id in post_ids:
-        post = posts.get(ObjectId(post_id))
-        author = post and authors.get(post["authorId"])
-        if post is None or author is None:
-            continue
-        items.append(
-            FeedItem(
-                id=post_id,
-                author=FeedAuthor(
-                    id=str(author["_id"]),
-                    first_name=author["firstName"],
-                    last_name=author["lastName"],
-                    avatar_url=author.get("avatarUrl"),
-                ),
-                text=post["text"],
-                created_at=post["createdAt"],
-            )
-        )
-    return items
+async def _hydrate(db: AsyncDatabase, post_ids: list[str]) -> list[Post]:
+    """The posts with their authors, in the feed's order. A post or author deleted since the fan-out
+    is skipped (``with_authors`` leaves out a post whose author is gone)."""
+    found = {doc["_id"]: doc async for doc in db[POSTS].find({"_id": {"$in": [ObjectId(p) for p in post_ids]}})}
+    return await with_authors(db, [found[oid] for oid in map(ObjectId, post_ids) if oid in found])
 
 
 @router.get(
     "",
     response_model=FeedPage,
     responses={
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "limit outside 1..50, or a since not from /feed"}
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("limit outside 1..50, or a since not from /feed")
     },
 )
 async def get_feed(
