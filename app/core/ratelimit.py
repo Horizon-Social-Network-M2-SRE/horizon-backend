@@ -76,6 +76,8 @@ def rate_limited(name: str, limit_attr: str, identity: _Identity = by_client_ip)
 
     async def _dependency(request: Request, redis: Annotated[Redis, Depends(get_redis)]) -> None:
         settings = request.app.state.settings
-        await enforce(redis, name, identity(request), settings.rate_limit_window_seconds, getattr(settings, limit_attr))
+        await enforce(
+            redis, name, identity(request), settings.rate_limit_window_seconds, getattr(settings, limit_attr)
+        )
 
     return _dependency
