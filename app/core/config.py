@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     # Where the worker serves its own /metrics (the api serves its own on /metrics).
     worker_metrics_port: int = 9101
 
+    # Rate limiting (S3-10): a fixed window per Redis counter (app.core.ratelimit). Login and
+    # register share one budget per client IP (unauthenticated, so there is no user id yet);
+    # posting has its own budget per signed-in user.
+    rate_limit_window_seconds: int = 60
+    rate_limit_auth_per_window: int = 10
+    rate_limit_posts_per_window: int = 20
+
     # Auth. No default on purpose: the repository is public, so a built-in secret would let
     # anyone forge tokens. The app refuses to start without JWT_SECRET (>= 32 chars).
     # Generate one with: python -c "import secrets; print(secrets.token_urlsafe(48))"
