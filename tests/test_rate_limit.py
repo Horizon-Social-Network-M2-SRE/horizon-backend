@@ -1,0 +1,103 @@
+"""S3-10: excess requests on auth and post endpoints answered with 429 (Redis counters)."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
+
+from app.export_openapi import OPENAPI_FILE
+from app.main import create_app
+from tests.conftest import REQUIRE_SERVICES, SERVICES_MESSAGE, wait_until_ready
+from tests.test_profiles import STUDENT, _sign_up
+
+
+def _tight_client(settings, **overrides):
+    """A fresh app with its own rate-limit settings, independent of ``client``/``services_client``
+    (which keep the defaults for every other test): small enough limits that a handful of requests
+    reaches them."""
+    tight = settings.model_copy(update={"rate_limit_window_seconds": 60, **overrides})
+    app = create_app(tight)
+    client = TestClient(app, base_url="https://testserver")
+    client.__enter__()
+    return client
+
+
+@pytest.fixture
+def auth_client(settings):
+    """Auth limited to 3 per window; posts left high so a sign-up (register + login) never trips it."""
+    client = _tight_client(settings, rate_limit_auth_per_window=3, rate_limit_posts_per_window=100)
+    if not wait_until_ready(lambda: client.get("/health/ready").status_code == 200):
+        client.__exit__(None, None, None)
+        if REQUIRE_SERVICES:
+            pytest.fail(SERVICES_MESSAGE)
+        pytest.skip(SERVICES_MESSAGE)
+    yield client
+    client.portal.call(client.app.state.redis.flushdb)
+    client.portal.call(client.app.state.mongo.drop_database, client.app.state.db.name)
+    client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def posts_client(settings):
+    """Posting limited to 2 per window; auth left high so signing up two users never trips it."""
+    client = _tight_client(settings, rate_limit_auth_per_window=100, rate_limit_posts_per_window=2)
+    if not wait_until_ready(lambda: client.get("/health/ready").status_code == 200):
+        client.__exit__(None, None, None)
+        if REQUIRE_SERVICES:
+            pytest.fail(SERVICES_MESSAGE)
+        pytest.skip(SERVICES_MESSAGE)
+    yield client
+    client.portal.call(client.app.state.redis.flushdb)
+    client.portal.call(client.app.state.mongo.drop_database, client.app.state.db.name)
+    client.__exit__(None, None, None)
+
+
+def test_excess_register_attempts_answer_429(auth_client):
+    for i in range(3):
+        response = auth_client.post("/auth/register", json={**STUDENT, "email": f"ada{i}@example.com"})
+        assert response.status_code == 201
+    response = auth_client.post("/auth/register", json={**STUDENT, "email": "ada-over@example.com"})
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
+    assert set(response.json()) == {"detail"}
+
+
+def test_register_and_login_share_one_budget_per_client(auth_client):
+    """S3-10: login and register key by client IP, not by route, so they share one window."""
+    auth_client.post("/auth/register", json={**STUDENT, "email": "shared1@example.com"})
+    auth_client.post("/auth/register", json={**STUDENT, "email": "shared2@example.com"})
+    # third hit of the shared budget: still allowed (a wrong password, not a rate limit)
+    response = auth_client.post("/auth/login", data={"username": "nobody@example.com", "password": "x"})
+    assert response.status_code == 401
+    # fourth hit: over the budget of 3
+    response = auth_client.post("/auth/login", data={"username": "nobody@example.com", "password": "x"})
+    assert response.status_code == 429
+
+
+def test_rate_limit_rejection_is_counted(auth_client):
+    for i in range(3):
+        auth_client.post("/auth/register", json={**STUDENT, "email": f"bob{i}@example.com"})
+    before = REGISTRY.get_sample_value("rate_limit_rejections_total", {"route": "auth"}) or 0
+    auth_client.post("/auth/register", json={**STUDENT, "email": "bob-over@example.com"})
+    after = REGISTRY.get_sample_value("rate_limit_rejections_total", {"route": "auth"})
+    assert after == before + 1
+
+
+def test_posts_rate_limit_is_separate_per_user(posts_client):
+    _ada_id, ada_headers = _sign_up(posts_client, STUDENT)
+    _bob_id, bob_headers = _sign_up(posts_client, {**STUDENT, "email": "bob@example.com"})
+    assert posts_client.post("/posts", json={"text": "one"}, headers=ada_headers).status_code == 201
+    assert posts_client.post("/posts", json={"text": "two"}, headers=ada_headers).status_code == 201
+    response = posts_client.post("/posts", json={"text": "three"}, headers=ada_headers)
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
+    # bob's own, untouched budget: his posts still go through
+    assert posts_client.post("/posts", json={"text": "hi"}, headers=bob_headers).status_code == 201
+
+
+@pytest.mark.parametrize(("method", "path"), [("post", "/auth/login"), ("post", "/auth/register"), ("post", "/posts")])
+def test_429_is_in_the_contract(method, path):
+    paths = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]
+    error = paths[path][method]["responses"]["429"]
+    assert error["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}

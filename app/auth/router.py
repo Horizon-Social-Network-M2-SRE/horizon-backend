@@ -26,6 +26,7 @@ from app.auth.tokens import (
 )
 from app.core.config import Settings
 from app.core.db import get_db
+from app.core.ratelimit import RATE_LIMITED, rate_limited
 from app.core.redis import get_redis
 from app.users.schemas import ErrorResponse, UserMe
 from app.users.store import USERS, ensure_user_indexes, new_user_document
@@ -33,6 +34,10 @@ from app.users.store import USERS, ensure_user_indexes, new_user_document
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 _USER_ME: TypeAdapter[UserMe] = TypeAdapter(UserMe)
+
+# Register and login share one budget per client IP (S3-10): neither has a signed-in user yet to
+# key on, and both are the endpoints credential-stuffing and signup spam would hit.
+_auth_rate_limit = rate_limited("auth", "rate_limit_auth_per_window")
 
 
 class TokenResponse(BaseModel):
@@ -77,7 +82,11 @@ class Me(BaseModel):
     "/register",
     status_code=status.HTTP_201_CREATED,
     response_model=UserMe,
-    responses={status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"}},
+    responses={
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"},
+        **RATE_LIMITED,
+    },
+    dependencies=[Depends(_auth_rate_limit)],
 )
 async def register(
     request: Request,
@@ -109,7 +118,9 @@ async def register(
     responses={
         status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "Incorrect email or password"},
         **REDIS_UNAVAILABLE,
+        **RATE_LIMITED,
     },
+    dependencies=[Depends(_auth_rate_limit)],
 )
 async def login(
     request: Request,

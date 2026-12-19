@@ -4,9 +4,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pymongo.asynchronous.database import AsyncDatabase
+from redis.asyncio import Redis
 
 from app.auth.deps import REDIS_UNAVAILABLE, CurrentUser
 from app.core.db import get_db
+from app.core.ratelimit import RATE_LIMITED, enforce
+from app.core.redis import get_redis
 from app.core.responses import validation_error
 from app.feed.fanout import queue_fan_out
 from app.posts.metrics import CREATED
@@ -26,6 +29,17 @@ router = APIRouter(
 Db = Annotated[AsyncDatabase, Depends(get_db)]
 
 
+async def _publish_rate_limit(
+    request: Request, claims: CurrentUser, redis: Annotated[Redis, Depends(get_redis)]
+) -> None:
+    """Posting's own budget, per signed-in user (S3-10): unlike register and login it has a user
+    id to key on, so one account's flood does not spend another's budget."""
+    settings = request.app.state.settings
+    await enforce(
+        redis, "posts", claims.user_id, settings.rate_limit_window_seconds, settings.rate_limit_posts_per_window
+    )
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -35,7 +49,9 @@ Db = Annotated[AsyncDatabase, Depends(get_db)]
         status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
             "text missing, empty once trimmed, or over 1000 characters"
         ),
+        **RATE_LIMITED,
     },
+    dependencies=[Depends(_publish_rate_limit)],
 )
 async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
     """Publish a plain-text post. Its author and their connections can read it."""
