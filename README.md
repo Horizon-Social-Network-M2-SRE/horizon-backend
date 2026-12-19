@@ -311,6 +311,24 @@ The client sends nothing; a socket that does not read for 5 seconds is closed.
 Metrics: `live_sockets` (open on this process), `live_handshakes_total{result="ok|unauthorized|unavailable"}`,
 `live_events_sent_total{type="feed.post|resync"}`. `feed_delivery_seconds` (post saved to socket push) is #48.
 
+## Rate limiting
+
+**Fixed window, Redis counters (S3-10, #65).** `app/core/ratelimit.py`: one key per identity and
+window (`INCR`, `EXPIRE` on the first hit of the window so it clears itself), the same pattern the
+feed fan-out already uses for its own TTLs. Past the limit a route answers **429**
+`{"detail": "Too many requests, try again later"}` with `Retry-After` (the window length), before it
+touches MongoDB.
+
+| Routes | Identity | Setting | Default |
+|---|---|---|---|
+| `POST /auth/register`, `POST /auth/login` | client IP (neither has a signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
+| `POST /posts` | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
+
+Both share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:
+either one, or a mix of both, can exhaust it. A Redis outage here is not "no limit": the shared
+handler in `app.core.redis` answers 503 for the same cases as every other route that needs Redis,
+fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|posts"}`.
+
 ## Container
 
 ```bash
