@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from starlette.websockets import WebSocketDisconnect
 
 from app.auth.tokens import create_access_token, decode_access_token
@@ -50,6 +51,24 @@ def test_a_connection_gets_the_post_live(started, ada, alan):  # noqa: F811
     assert event["postId"] == post_id
     assert event["authorId"] == ada_id
     assert event["createdAt"].endswith("Z")
+
+
+def _delivery(suffix, **labels):
+    return REGISTRY.get_sample_value(f"feed_delivery_seconds_{suffix}", labels) or 0
+
+
+def test_delivery_time_is_observed_once_per_socket_push(started, ada, alan):  # noqa: F811
+    """S3-05: feed_delivery_seconds gets one observation per push, and a local push lands under 2 s."""
+    _link(started, ada, alan, "accept")
+    (_ada_id, ada_headers), (alan_id, alan_headers) = ada, alan
+    count, fast = _delivery("count"), _delivery("bucket", le="2.0")
+    with _connect(started, alan_headers) as socket:
+        _wait_subscribed(started, alan_id)
+        _post(started, ada_headers)
+        _drain(started)
+        socket.receive_text()
+    assert _delivery("count") == count + 1
+    assert _delivery("bucket", le="2.0") == fast + 1
 
 
 def test_the_author_gets_their_own_post(started, ada):  # noqa: F811
