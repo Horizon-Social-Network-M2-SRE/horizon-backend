@@ -84,6 +84,7 @@ class Me(BaseModel):
     response_model=UserMe,
     responses={
         status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"},
+        **REDIS_UNAVAILABLE,
         **RATE_LIMITED,
     },
     dependencies=[Depends(_auth_rate_limit)],
