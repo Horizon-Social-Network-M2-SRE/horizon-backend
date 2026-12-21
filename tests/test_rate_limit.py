@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
+from app.core.redis import create_redis
 from app.export_openapi import OPENAPI_FILE
 from app.main import create_app
 from tests.conftest import REQUIRE_SERVICES, SERVICES_MESSAGE, wait_until_ready
@@ -101,3 +102,34 @@ def test_429_is_in_the_contract(method, path):
     paths = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]
     error = paths[path][method]["responses"]["429"]
     assert error["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+
+
+@pytest.mark.parametrize("path", ["/auth/register", "/auth/login"])
+def test_redis_down_on_rate_limited_auth_routes_answers_503(auth_client, path):
+    """Fail closed: the limiter cannot count, so the route refuses instead of granting unlimited requests."""
+    real = auth_client.app.state.redis
+    auth_client.app.state.redis = create_redis("redis://127.0.0.1:1/0")
+    try:
+        body = (
+            {"json": {**STUDENT, "email": "down@example.com"}}
+            if "register" in path
+            else {"data": {"username": "down@example.com", "password": "x"}}
+        )
+        response = auth_client.post(path, **body)
+    finally:
+        auth_client.portal.call(auth_client.app.state.redis.aclose)
+        auth_client.app.state.redis = real
+    assert response.status_code == 503
+    assert "Retry-After" in response.headers
+
+
+def test_redis_down_on_posting_answers_503(posts_client):
+    _id, headers = _sign_up(posts_client, STUDENT)
+    real = posts_client.app.state.redis
+    posts_client.app.state.redis = create_redis("redis://127.0.0.1:1/0")
+    try:
+        response = posts_client.post("/posts", json={"text": "hi"}, headers=headers)
+    finally:
+        posts_client.portal.call(posts_client.app.state.redis.aclose)
+        posts_client.app.state.redis = real
+    assert response.status_code == 503
