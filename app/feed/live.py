@@ -32,7 +32,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from prometheus_client import Counter, Gauge
+from prometheus_client import Counter, Gauge, Histogram
 from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
 
@@ -52,6 +52,15 @@ READ_TIMEOUT_SECONDS = 1.0
 LIVE_SOCKETS = Gauge("live_sockets", "Live feed sockets open on this process")
 LIVE_HANDSHAKES = Counter("live_handshakes", "Live feed handshakes by result", ["result"])
 LIVE_EVENTS = Counter("live_events_sent", "Events written to live feed sockets", ["type"])
+# S3-05 (#48), the SLI of the 2 s delivery SLO: from the post being saved (its createdAt) to its
+# event written to a reader's socket, one observation per socket. The buckets include 2.0.
+# createdAt is set by the api and the push is timed on the replica holding the socket: both clocks
+# are the cluster's, a skew shows as a negative delay, which is clamped to 0.
+FEED_DELIVERY = Histogram(
+    "feed_delivery_seconds",
+    "Seconds from a post saved to its push on a reader's live feed socket",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0),
+)
 
 router = APIRouter(tags=["feed"])
 
@@ -138,12 +147,13 @@ class LiveHub:
                 await self._send_all(RESYNC, "resync")
             if message and message.get("type") == "message":
                 user_id = _user_of(message["channel"])
-                await self._send(self._sockets.get(user_id, set()), _text(message["data"]), "feed.post")
+                text = _text(message["data"])
+                await self._send(self._sockets.get(user_id, set()), text, "feed.post", _saved_at(text))
 
     async def _send_all(self, text: str, kind: str) -> None:
         await self._send({s for sockets in self._sockets.values() for s in sockets}, text, kind)
 
-    async def _send(self, sockets: set[WebSocket], text: str, kind: str) -> None:
+    async def _send(self, sockets: set[WebSocket], text: str, kind: str, saved_at: datetime | None = None) -> None:
         targets = list(sockets)  # join and leave may change the set while we wait
         if not targets:
             return
@@ -158,6 +168,8 @@ class LiveHub:
                     await socket.close()
             else:
                 LIVE_EVENTS.labels(kind).inc()
+                if saved_at is not None:
+                    FEED_DELIVERY.observe(max((datetime.now(UTC) - saved_at).total_seconds(), 0.0))
 
     async def close(self) -> None:
         if self._reader is not None:
@@ -175,6 +187,14 @@ class LiveHub:
 
 def _text(data: bytes | str) -> str:
     return data.decode() if isinstance(data, bytes) else data
+
+
+def _saved_at(event: str) -> datetime | None:
+    """When the post of a ``feed.post`` event was saved, or None if the event does not say."""
+    try:
+        return datetime.fromisoformat(json.loads(event)["createdAt"])
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def _user_of(channel: bytes | str) -> str:

@@ -245,6 +245,10 @@ Metrics (on the api's `/metrics` in `inline` mode, on the worker's `:9101/metric
     Those feeds catch up at their next rebuild. **Alert on `gave_up`, not on `error`.**
 - `feed_fanout_duration_seconds` and `feed_fanout_feeds` (feeds written per post).
 - On the api: `feed_fanout_not_queued_total`, for posts stored but never handed to the fan-out.
+- On the api (always, whatever the fan-out mode): `feed_delivery_seconds`, the time from a post saved
+  (its `createdAt`) to its event written on a reader's `/ws` socket, one observation per socket. It is
+  the SLI of the 2 s delivery SLO (`horizon-infrastructure/slo/feed.yml`); its buckets include `2.0`.
+  It only sees readers with a socket open, which is the SLO's "connected, online reader".
 
 The worker retries a Redis or MongoDB outage (`RETRYABLE` in `app/worker.py`); any other error is a
 bug and is not retried. Both processes export every series from the start, so in `celery` mode the api
