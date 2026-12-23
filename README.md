@@ -333,6 +333,14 @@ either one, or a mix of both, can exhaust it. A Redis outage here is not "no lim
 handler in `app.core.redis` answers 503 for the same cases as every other route that needs Redis,
 fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|posts"}`.
 
+**Decision (S3-13): every attempt counts, successful logins included.** The auth limit exists to stop credential
+guessing and signup spam, and the counter runs before the password is checked, so the request is refused before
+MongoDB or the hash is touched. Counting only failures would need a second Redis write after the check and would let
+a client with one valid account probe other accounts between its own successes. The cost is that many users behind
+one address (a campus NAT) share 10 attempts a minute. That is a deployment setting, not a code change: raise
+`RATE_LIMIT_AUTH_PER_WINDOW` for such a site, and make sure the api sees the real client address
+(`FORWARDED_ALLOW_IPS`, see horizon-infrastructure). Revisit with real traffic after the Sprint 5 load test.
+
 ## Container
 
 ```bash
