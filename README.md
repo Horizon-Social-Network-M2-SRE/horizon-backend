@@ -320,7 +320,7 @@ Metrics: `live_sockets` (open on this process), `live_handshakes_total{result="o
 **Fixed window, Redis counters (S3-10, #65).** `app/core/ratelimit.py`: one key per identity and
 window (`INCR`, `EXPIRE` on the first hit of the window so it clears itself), the same pattern the
 feed fan-out already uses for its own TTLs. Past the limit a route answers **429**
-`{"detail": "Too many requests, try again later"}` with `Retry-After` (the window length), before it
+`{"detail": "Too many requests, try again later"}` with `Retry-After` (the seconds left in the current window, 1 to its length), before it
 touches MongoDB.
 
 | Routes | Identity | Setting | Default |
