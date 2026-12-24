@@ -58,10 +58,21 @@ READ_TIMEOUT_SECONDS = 1.0
 LIVE_SOCKETS = Gauge("live_sockets", "Live feed sockets open on this process")
 LIVE_HANDSHAKES = Counter("live_handshakes", "Live feed handshakes by result", ["result"])
 LIVE_EVENTS = Counter("live_events_sent", "Events written to live feed sockets", ["type"])
+# A socket that is slow or gone gets no observation in feed_delivery_seconds: count it here, so the
+# SLO readers see the pushes that never landed, not only the fast ones (review of #68).
+LIVE_EVENTS_FAILED = Counter(
+    "live_events_failed", "Events that could not be written to a live feed socket (slow or gone)", ["type"]
+)
+# A post saved "in the future" by this replica's clock: the delay is clamped to 0 in the histogram,
+# this counter shows the clock skew instead of hiding it.
+FEED_DELIVERY_NEGATIVE = Counter(
+    "feed_delivery_negative_delays", "Deliveries whose measured delay was negative (clock skew), observed as 0"
+)
 # S3-05 (#48), the SLI of the 2 s delivery SLO: from the post being saved (its createdAt) to its
 # event written to a reader's socket, one observation per socket. The buckets include 2.0.
 # createdAt is set by the api and the push is timed on the replica holding the socket: both clocks
-# are the cluster's, a skew shows as a negative delay, which is clamped to 0.
+# are the cluster's, a skew shows as a negative delay, clamped to 0 and counted in
+# feed_delivery_negative_delays_total.
 FEED_DELIVERY = Histogram(
     "feed_delivery_seconds",
     "Seconds from a post saved to its push on a reader's live feed socket",
@@ -161,12 +172,13 @@ class LiveHub:
         for socket, result in zip(targets, results, strict=True):
             if isinstance(result, BaseException):
                 # Slow or gone: closing it ends its endpoint, which leaves the hub.
+                LIVE_EVENTS_FAILED.labels(kind).inc()
                 with suppress(Exception):
                     await socket.close()
             else:
                 LIVE_EVENTS.labels(kind).inc()
                 if saved_at is not None:
-                    FEED_DELIVERY.observe(max((datetime.now(UTC) - saved_at).total_seconds(), 0.0))
+                    _observe_delivery((datetime.now(UTC) - saved_at).total_seconds())
 
     async def close(self) -> None:
         if self._reader is not None:
@@ -184,6 +196,12 @@ class LiveHub:
 
 def _text(data: bytes | str) -> str:
     return data.decode() if isinstance(data, bytes) else data
+
+
+def _observe_delivery(seconds: float) -> None:
+    if seconds < 0:
+        FEED_DELIVERY_NEGATIVE.inc()
+    FEED_DELIVERY.observe(max(seconds, 0.0))
 
 
 def _saved_at(event: str) -> datetime | None:

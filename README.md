@@ -249,6 +249,9 @@ Metrics (on the api's `/metrics` in `inline` mode, on the worker's `:9101/metric
   (its `createdAt`) to its event written on a reader's `/ws` socket, one observation per socket. It is
   the SLI of the 2 s delivery SLO (`horizon-infrastructure/slo/feed.yml`); its buckets include `2.0`.
   It only sees readers with a socket open, which is the SLO's "connected, online reader".
+  A push that fails (socket too slow or gone, then closed) is not observed: it is counted in
+  `live_events_failed_total{type="feed.post"}` instead, so read the two together. A negative delay
+  (clock skew between replicas) is observed as 0 and counted in `feed_delivery_negative_delays_total`.
 
 The worker retries a Redis or MongoDB outage (`RETRYABLE` in `app/worker.py`); any other error is a
 bug and is not retried. Both processes export every series from the start, so in `celery` mode the api
