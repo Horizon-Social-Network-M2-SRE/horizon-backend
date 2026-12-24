@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
+from app.core.ratelimit import retry_after
 from app.core.redis import create_redis
 from app.export_openapi import OPENAPI_FILE
 from app.main import create_app
@@ -60,7 +61,7 @@ def test_excess_register_attempts_answer_429(auth_client):
         assert response.status_code == 201
     response = auth_client.post("/auth/register", json={**STUDENT, "email": "ada-over@example.com"})
     assert response.status_code == 429
-    assert response.headers["Retry-After"] == "60"
+    assert 1 <= int(response.headers["Retry-After"]) <= 60
     assert set(response.json()) == {"detail"}
 
 
@@ -92,9 +93,19 @@ def test_posts_rate_limit_is_separate_per_user(posts_client):
     assert posts_client.post("/posts", json={"text": "two"}, headers=ada_headers).status_code == 201
     response = posts_client.post("/posts", json={"text": "three"}, headers=ada_headers)
     assert response.status_code == 429
-    assert response.headers["Retry-After"] == "60"
+    assert 1 <= int(response.headers["Retry-After"]) <= 60
     # bob's own, untouched budget: his posts still go through
     assert posts_client.post("/posts", json={"text": "hi"}, headers=bob_headers).status_code == 201
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [(1_800_000_000, 60), (1_800_000_001, 59), (1_800_000_055, 5), (1_800_000_059, 1)],
+)
+def test_retry_after_is_the_time_left_in_the_window(now, expected):
+    """The window is fixed on multiples of its length: wait until it ends, never longer, never 0."""
+    assert 1_800_000_000 % 60 == 0
+    assert retry_after(now, 60) == expected
 
 
 @pytest.mark.parametrize(("method", "path"), [("post", "/auth/login"), ("post", "/auth/register"), ("post", "/posts")])

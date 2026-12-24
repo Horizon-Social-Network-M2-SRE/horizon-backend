@@ -57,7 +57,8 @@ async def enforce(redis: Redis, name: str, identity: str, window_seconds: int, l
     of going through ``rate_limited``'s request-only ``identity`` callable."""
     # Window id in the key: the counter for a past window is simply never incremented again,
     # and still expires on its own via the EXPIRE set on its first hit.
-    window = int(time.time()) // window_seconds
+    now = int(time.time())
+    window = now // window_seconds
     key = f"ratelimit:{name}:{identity}:{window}"
     count = await _hit(redis, key, window_seconds)
     if count > limit:
@@ -65,8 +66,14 @@ async def enforce(redis: Redis, name: str, identity: str, window_seconds: int, l
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many requests, try again later",
-            headers={"Retry-After": str(window_seconds)},
+            headers={"Retry-After": str(retry_after(now, window_seconds))},
         )
+
+
+def retry_after(now: int, window_seconds: int) -> int:
+    """Seconds until the current fixed window ends and the counter starts again: what a client must
+    wait, not the window's full length (a 429 at second 55 of a 60 s window means wait 5 s, not 60)."""
+    return window_seconds - now % window_seconds
 
 
 def rate_limited(name: str, limit_attr: str, identity: _Identity = by_client_ip):
