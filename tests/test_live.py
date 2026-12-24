@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +11,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.auth.tokens import create_access_token, decode_access_token
 from app.feed.keys import feed_key
-from app.feed.live import CLOSE_UNAUTHORIZED, CLOSE_UNAVAILABLE, PROTOCOL, live_channel, post_event
+from app.feed.live import (
+    CLOSE_UNAUTHORIZED,
+    CLOSE_UNAVAILABLE,
+    PROTOCOL,
+    _observe_delivery,
+    _saved_at,
+    live_channel,
+    post_event,
+)
 from app.main import create_app
 from tests.conftest import wait_until_ready
 from tests.test_connections_send import started  # noqa: F401
@@ -69,6 +77,32 @@ def test_delivery_time_is_observed_once_per_socket_push(started, ada, alan):  # 
         socket.receive_text()
     assert _delivery("count") == count + 1
     assert _delivery("bucket", le="2.0") == fast + 1
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        '{"type": "feed.post", "postId": "p"}',  # no createdAt
+        '{"type": "feed.post", "createdAt": "yesterday"}',  # not a date
+        '{"type": "feed.post", "createdAt": null}',  # not a string
+        '["feed.post"]',  # not an object
+    ],
+)
+def test_an_event_without_a_usable_created_at_is_not_timed(event):
+    """No createdAt we can read means no observation, never a crash of the hub."""
+    assert _saved_at(event) is None
+
+
+def test_created_at_with_a_z_is_read_as_utc():
+    assert _saved_at('{"createdAt": "2026-12-24T21:00:00.123Z"}') == datetime(2026, 12, 24, 21, 0, 0, 123000, UTC)
+
+
+def test_a_negative_delay_is_observed_as_zero_and_counted():
+    negative = REGISTRY.get_sample_value("feed_delivery_negative_delays_total") or 0
+    zero_bucket = _delivery("bucket", le="0.05")
+    _observe_delivery(-0.3)
+    assert REGISTRY.get_sample_value("feed_delivery_negative_delays_total") == negative + 1
+    assert _delivery("bucket", le="0.05") == zero_bucket + 1
 
 
 def test_the_author_gets_their_own_post(started, ada):  # noqa: F811
