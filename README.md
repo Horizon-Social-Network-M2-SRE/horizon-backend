@@ -337,9 +337,12 @@ fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_r
 guessing and signup spam, and the counter runs before the password is checked, so the request is refused before
 MongoDB or the hash is touched. Counting only failures would need a second Redis write after the check and would let
 a client with one valid account probe other accounts between its own successes. The cost is that many users behind
-one address (a campus NAT) share 10 attempts a minute. That is a deployment setting, not a code change: raise
+one address (a campus NAT) share 10 attempts a minute, and the budget is one for register and login together, so
+a busy NAT also limits sign-ups. That is a deployment setting, not a code change: raise
 `RATE_LIMIT_AUTH_PER_WINDOW` for such a site, and make sure the api sees the real client address
 (`FORWARDED_ALLOW_IPS`, see horizon-infrastructure). Revisit with real traffic after the Sprint 5 load test.
+The 60 s window is fixed (it restarts on the minute), not sliding: a burst split across two windows can send up to
+twice the budget in a few seconds, and a short test may see only `401`s. Start such a test just after the minute.
 
 ## Container
 
