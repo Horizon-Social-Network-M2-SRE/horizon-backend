@@ -10,6 +10,7 @@ from prometheus_client import REGISTRY
 from starlette.websockets import WebSocketDisconnect
 
 from app.auth.tokens import create_access_token, decode_access_token
+from app.feed.events import LIVE_EVENT, FeedPostEvent, ResyncEvent
 from app.feed.keys import feed_key
 from app.feed.live import CLOSE_UNAUTHORIZED, CLOSE_UNAVAILABLE, PROTOCOL, live_channel, post_event
 from app.main import create_app
@@ -26,6 +27,13 @@ def _token(headers):
 def _connect(client, headers):
     """Opens /ws as a browser does: the token as a subprotocol, next to horizon.v1."""
     return client.websocket_connect("/ws", subprotocols=[PROTOCOL, f"bearer.{_token(headers)}"])
+
+
+def _event(text):
+    """A message as its contract model (S3-09), which must describe all of it: no unknown field."""
+    event = LIVE_EVENT.validate_json(text)
+    assert event.model_dump(mode="json", by_alias=True) == json.loads(text)
+    return event
 
 
 def _wait_subscribed(client, user_id, subscribers=1):
@@ -46,11 +54,12 @@ def test_a_connection_gets_the_post_live(started, ada, alan):  # noqa: F811
         _wait_subscribed(started, alan_id)
         post_id = _post(started, ada_headers).json()["id"]
         _drain(started)
-        event = json.loads(socket.receive_text())
-    assert event["type"] == "feed.post"
-    assert event["postId"] == post_id
-    assert event["authorId"] == ada_id
-    assert event["createdAt"].endswith("Z")
+        text = socket.receive_text()
+    event = _event(text)
+    assert isinstance(event, FeedPostEvent)
+    assert event.post_id == post_id
+    assert event.author_id == ada_id
+    assert json.loads(text)["createdAt"].endswith("Z")
 
 
 def _delivery(suffix, **labels):
@@ -208,7 +217,9 @@ def test_a_replica_that_lost_redis_asks_its_sockets_to_resync(started, ada):  # 
         _wait_subscribed(started, ada_id)
         killed = started.portal.call(lambda: redis.execute_command("CLIENT", "KILL", "TYPE", "pubsub"))
         assert killed == 1
-        assert json.loads(socket.receive_text()) == {"type": "resync"}
+        text = socket.receive_text()
+        assert json.loads(text) == {"type": "resync"}
+        assert isinstance(_event(text), ResyncEvent)
         # Subscribed again: new posts flow as before.
         _wait_subscribed(started, ada_id)
         post_id = _post(started, headers).json()["id"]

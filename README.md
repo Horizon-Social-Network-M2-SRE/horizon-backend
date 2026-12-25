@@ -312,6 +312,10 @@ client can act on:
 
 The client sends nothing; a socket that does not read for 5 seconds is closed.
 
+**In the contract (S3-09).** OpenAPI has no WebSocket operations, so `app/feed/events.py` adds them to
+`openapi.json`: the events as the schemas `FeedPostEvent`, `ResyncEvent` and their union `LiveEvent`, and
+`/ws` (subprotocol, token, close codes) under `x-websocket`. The api builds every event from these models.
+
 Metrics: `live_sockets` (open on this process), `live_handshakes_total{result="ok|unauthorized|unavailable"}`,
 `live_events_sent_total{type="feed.post|resync"}`. `feed_delivery_seconds` (post saved to socket push) is #48.
 

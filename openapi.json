@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Horizon Backend",
-    "version": "0.1.0"
+    "version": "2.0.0"
   },
   "paths": {
     "/health": {
@@ -3396,6 +3396,81 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "FeedPostEvent": {
+        "description": "A new post in the reader's feed. Read it with `GET /feed?since=<cursor>`. The same event can\narrive twice: deduplicate by `postId`.",
+        "properties": {
+          "type": {
+            "const": "feed.post",
+            "default": "feed.post",
+            "title": "Type",
+            "type": "string"
+          },
+          "postId": {
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ],
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Postid",
+            "type": "string"
+          },
+          "authorId": {
+            "examples": [
+              "6b0b8e4c90f036645dc31e47"
+            ],
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Authorid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "postId",
+          "authorId",
+          "createdAt"
+        ],
+        "title": "FeedPostEvent",
+        "type": "object"
+      },
+      "ResyncEvent": {
+        "description": "Events may have been missed: catch up with `GET /feed?since=<cursor>`.",
+        "properties": {
+          "type": {
+            "const": "resync",
+            "default": "resync",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ResyncEvent",
+        "type": "object"
+      },
+      "LiveEvent": {
+        "discriminator": {
+          "mapping": {
+            "feed.post": "#/components/schemas/FeedPostEvent",
+            "resync": "#/components/schemas/ResyncEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FeedPostEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ResyncEvent"
+          }
+        ],
+        "title": "LiveEvent",
+        "description": "Every message `/ws` sends."
       }
     },
     "securitySchemes": {
@@ -3407,6 +3482,21 @@
             "tokenUrl": "auth/login"
           }
         }
+      }
+    }
+  },
+  "x-websocket": {
+    "/ws": {
+      "summary": "Live feed: one JSON text message per event, nothing is expected from the client",
+      "subprotocol": "horizon.v1",
+      "authentication": "The access token, as the subprotocol `bearer.<token>` next to `horizon.v1` (browsers) or as `Authorization: Bearer <token>`. Never in the URL.",
+      "message": {
+        "$ref": "#/components/schemas/LiveEvent"
+      },
+      "closeCodes": {
+        "4401": "Token missing, invalid or expired: refresh it, reconnect, catch up",
+        "1013": "This replica cannot reach Redis: retry later",
+        "1001": "The api is shutting down: reconnect"
       }
     }
   }

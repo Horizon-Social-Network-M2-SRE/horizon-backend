@@ -22,6 +22,8 @@ A refused socket is accepted, then closed at once with a code, before anything i
 browser never sees the HTTP status of a refused handshake (only close code 1006), but it reads the
 close code. ``4401``: no valid token, or it expired while open (refresh it, reconnect, catch up).
 ``1013``: this replica cannot reach Redis (retry later).
+
+The events are the models of ``app/feed/events.py``, which also puts them in ``openapi.json``.
 """
 
 import asyncio
@@ -38,14 +40,18 @@ from redis.asyncio.client import PubSub
 
 from app.auth.tokens import InvalidTokenError, decode_access_token, is_access_token_revoked
 from app.core.redis import REDIS_OUTAGE_ERRORS
+from app.feed.events import (
+    BEARER_PREFIX,
+    CLOSE_GOING_AWAY,
+    CLOSE_UNAUTHORIZED,
+    CLOSE_UNAVAILABLE,
+    PROTOCOL,
+    FeedPostEvent,
+    ResyncEvent,
+)
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL = "horizon.v1"
-BEARER_PREFIX = "bearer."
-CLOSE_UNAUTHORIZED = 4401  # no valid token, or it expired while the socket was open
-CLOSE_UNAVAILABLE = 1013  # "try again later": this replica cannot reach Redis
-CLOSE_GOING_AWAY = 1001  # the api is shutting down
 SEND_TIMEOUT_SECONDS = 5.0  # a client that does not read for this long is dropped
 READ_TIMEOUT_SECONDS = 1.0
 
@@ -70,19 +76,10 @@ def live_channel(user_id: str) -> str:
 
 
 def post_event(post_id: str, author_id: str, created_at: datetime) -> str:
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=UTC)
-    return json.dumps(
-        {
-            "type": "feed.post",
-            "postId": post_id,
-            "authorId": author_id,
-            "createdAt": created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
-        }
-    )
+    return FeedPostEvent(post_id=post_id, author_id=author_id, created_at=created_at).model_dump_json(by_alias=True)
 
 
-RESYNC = json.dumps({"type": "resync"})
+RESYNC = ResyncEvent().model_dump_json()
 
 
 class LiveHub:

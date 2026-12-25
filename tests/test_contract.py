@@ -123,3 +123,23 @@ def test_readiness_documents_its_503():
     ref = {"$ref": "#/components/schemas/Readiness"}
     assert responses["200"]["content"]["application/json"]["schema"] == ref
     assert responses["503"]["content"]["application/json"]["schema"] == ref
+
+
+def test_the_live_events_are_in_the_contract():
+    """S3-09: OpenAPI has no WebSocket operations, so the events and /ws are added by hand."""
+    contract = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))
+    schemas = contract["components"]["schemas"]
+    assert set(schemas["FeedPostEvent"]["required"]) == {"type", "postId", "authorId", "createdAt"}
+    assert schemas["FeedPostEvent"]["properties"]["type"]["const"] == "feed.post"
+    assert schemas["ResyncEvent"]["required"] == ["type"]
+    assert schemas["ResyncEvent"]["properties"]["type"]["const"] == "resync"
+    refs = {event["$ref"] for event in schemas["LiveEvent"]["oneOf"]}
+    assert refs == {"#/components/schemas/FeedPostEvent", "#/components/schemas/ResyncEvent"}
+    socket = contract["x-websocket"]["/ws"]
+    assert socket["message"] == {"$ref": "#/components/schemas/LiveEvent"}
+    assert socket["subprotocol"] == "horizon.v1"
+    assert set(socket["closeCodes"]) == {"4401", "1013", "1001"}
+
+
+def test_the_contract_version():
+    assert json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["info"]["version"] == "2.0.0"

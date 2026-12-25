@@ -10,12 +10,16 @@ from app.core.db import create_mongo_client
 from app.core.health import router as health_router
 from app.core.metrics import setup_metrics
 from app.core.redis import create_redis, install_redis_error_handler
+from app.feed.events import document_live_feed
 from app.feed.fanout import create_fan_out
 from app.feed.live import LiveHub
 from app.feed.live import router as live_router
 from app.modules import MODULE_ROUTERS
 from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
+
+# Version of the API contract (openapi.json): 2 = posts, feed and the /ws events (S3-09).
+API_VERSION = "2.0.0"
 
 
 @asynccontextmanager
@@ -52,7 +56,7 @@ async def lifespan(app: FastAPI):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    app = FastAPI(title=settings.app_name, lifespan=lifespan)
+    app = FastAPI(title=settings.app_name, version=API_VERSION, lifespan=lifespan)
     app.state.settings = settings
     app.state.google = (
         GoogleOAuth(
@@ -68,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(live_router)  # /ws (S3-04): at the root, where the gateway sends WebSockets
     for router in MODULE_ROUTERS:
         app.include_router(router)
+    document_live_feed(app)
     install_redis_error_handler(app)
     setup_metrics(app)
     return app
