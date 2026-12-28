@@ -255,6 +255,9 @@ or not, and is idempotent, so a retry leaves one entry. Feeds are written in pip
   celery -A app.worker worker --pool solo --loglevel INFO
   ```
 
+  On SIGTERM the worker finishes its task, then exits. A worker that is killed mid-task leaves the post to
+  another worker once the visibility timeout is over (60 s, checked periodically: allow about 90 s).
+
 If the post cannot be queued (broker down), it stays stored, `POST /posts` still answers 201, and the
 feeds see it at their next rebuild (S3-03).
 

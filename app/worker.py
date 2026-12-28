@@ -32,13 +32,21 @@ logger = logging.getLogger(__name__)
 # Outages worth retrying: the task is idempotent, so running it again is always safe.
 RETRYABLE = (*REDIS_OUTAGE_ERRORS, ConnectionFailure, AutoReconnect)
 
+# With Redis as the broker, a task whose worker was killed (SIGKILL, OOM, node lost) stays in the "unacked"
+# hash until this delay has passed, then another worker takes it. The default is one hour: a pod kill
+# would hide the post from the feeds for that long. It must stay above the longest retry delay
+# (RETRY_BACKOFF_MAX), because a task waiting for its retry is unacked too and would run twice.
+VISIBILITY_TIMEOUT_SECONDS = 60
+RETRY_BACKOFF_MAX = 30
+
 celery_app = Celery("horizon", broker=get_settings().redis_url)
 celery_app.conf.update(
     # At least once: a task is acknowledged after it ran, so a worker that dies mid-task leaves it
-    # to another one. Safe because the fan-out is idempotent.
+    # to another one (after the visibility timeout). Safe because the fan-out is idempotent.
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    broker_transport_options={"visibility_timeout": VISIBILITY_TIMEOUT_SECONDS},
     broker_connection_retry_on_startup=True,
     task_ignore_result=True,
 )
@@ -90,7 +98,7 @@ class _FanOutTask(Task):
     name=FANOUT_TASK,
     autoretry_for=RETRYABLE,
     retry_backoff=True,
-    retry_backoff_max=30,
+    retry_backoff_max=RETRY_BACKOFF_MAX,
     retry_jitter=True,
     max_retries=5,
 )

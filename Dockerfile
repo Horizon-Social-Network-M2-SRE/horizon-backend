@@ -32,4 +32,6 @@ EXPOSE 8000
 ENV UVICORN_ROOT_PATH=/api
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200 else 1)"
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# On SIGTERM uvicorn lets the requests in progress finish. Without a limit, one stuck request keeps it waiting
+# until the SIGKILL, and the lifespan never closes its clients: 20 s leaves room in Kubernetes' default 30 s.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "20"]
