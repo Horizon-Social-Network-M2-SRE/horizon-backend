@@ -34,7 +34,7 @@ async def publish_rate_limit(
 ) -> None:
     """Posting's own budget, per signed-in user (S3-10): unlike register and login it has a user
     id to key on, so one account's flood does not spend another's budget.
-    Comments spend it too (S4-02): both put text in front of other people."""
+    Comments (S4-02) and shares (S4-03) spend it too: they all put text in front of other people."""
     settings = request.app.state.settings
     await enforce(
         redis, "posts", claims.user_id, settings.rate_limit_window_seconds, settings.rate_limit_posts_per_window

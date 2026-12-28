@@ -111,12 +111,13 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
 | `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
 | `GET /connections/requests?direction&limit&cursor` | `ConnectionsPage` of pending requests: `received` (default, to answer) or `sent` | same 422s, and for an unknown `direction` |
-| `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt, likeCount, commentCount, likedByMe}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
+| `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt, likeCount, commentCount, likedByMe, sharedFrom}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
 | `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id (and if the author's account is gone); 422 for an id that is not one |
 | `PUT /posts/{id}/like`, `DELETE /posts/{id}/like` | → `LikeState`: `{likeCount, likedByMe}` after the call; both can be repeated safely | 404 for a post the caller may not read, 422 for an id that is not one, 429 past the likes budget |
 | `POST /posts/{id}/comments` | `{text}` → `Comment`: `{id, postId, author, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 500 characters; 404 for a post the caller may not read; 429, in the same budget as `POST /posts` |
 | `GET /posts/{id}/comments?limit&cursor` | `CommentsPage`: `{items, nextCursor}`, oldest first | 422 for `limit` outside 1..50 or a cursor that is not an id; same 404 |
 | `DELETE /posts/{id}/comments/{commentId}` | 204 | 403 for anyone but the comment's author; 404 for an unknown comment, or a post the caller may not read |
+| `POST /posts/{id}/share` | no body → the repost, a `Post` with `sharedFrom` (201), or the existing one if the caller already shared that post (200) | 404 for a post the caller may not read; 403 for a repost whose original they may not read; 429, in the same budget as `POST /posts` |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -234,6 +235,18 @@ pushed over `/ws` in Sprint 4.
 deleted between two pages never makes the next one skip or repeat another. The author is read from `users` at
 each request, in one query per page, as for posts. `commentCount` is kept on the post the same way as `likeCount`.
 Only its author deletes a comment, also after they lost access to the post. No editing and no replies in Sprint 4.
+
+## Shares
+
+**A repost is a post (S4-03, #76).** It has its own id, author, date and counters, an empty `text`, and
+`sharedFromPostId`. It goes through the same fan-out, feed rebuild and live event as any post. `Post.sharedFrom`
+is the original (`{id, author, text, createdAt}`), read at each request, never copied; null for a normal post.
+Sharing a repost points at the original, so there are no chains. The unique index `one_repost_per_user` keeps one
+repost per person and original. A repost whose original, or its author, is gone is left out.
+The connections of the person who shares see the original inside the repost, even if they are not connected to its
+author; `GET /posts/{id}` of the original still answers them 404. It stops there: only those who may read the
+original (its author and their connections) can share it, from the original or from a repost. Anyone else gets a
+403, so a post travels one hop beyond its author's connections. Metric: `posts_shared_total`.
 
 ## Feed fan-out
 
@@ -360,7 +373,7 @@ touches MongoDB.
 | Routes | Identity | Setting | Default |
 |---|---|---|---|
 | `POST /auth/register`, `POST /auth/login` | client IP (neither has a signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
-| `POST /posts` and `POST /posts/{id}/comments`, together | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
+| `POST /posts`, `POST /posts/{id}/comments` and `POST /posts/{id}/share`, together | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
 | `PUT` and `DELETE /posts/{id}/like`, together | signed-in user id | `RATE_LIMIT_LIKES_PER_WINDOW` | 60 |
 
 All share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:

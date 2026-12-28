@@ -1,8 +1,8 @@
-"""interactions module: likes (S4-01) and comments (S4-02) on a post. The routes are under the post they act on."""
+"""interactions module: likes (S4-01), comments (S4-02) and shares (S4-03) of a post. The routes are under the post they act on."""
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pymongo.asynchronous.database import AsyncDatabase
 from redis.asyncio import Redis
 
@@ -11,11 +11,14 @@ from app.core.db import get_db
 from app.core.ratelimit import RATE_LIMITED, enforce
 from app.core.redis import get_redis
 from app.core.responses import validation_error
+from app.feed.fanout import queue_fan_out
 from app.interactions.comments import add_comment, find_comment, list_comments, remove_comment
 from app.interactions.likes import add_like, remove_like
 from app.interactions.schemas import Comment, CommentsPage, LikeState, NewComment, comment_out
+from app.posts.metrics import SHARED
 from app.posts.router import publish_rate_limit
-from app.posts.store import change_count, find_author, find_visible_post
+from app.posts.schemas import Post
+from app.posts.store import change_count, create_repost, find_author, find_visible_post, with_authors
 from app.users.schemas import ErrorResponse, ObjectIdStr
 
 router = APIRouter(
@@ -134,3 +137,41 @@ async def delete_comment(post_id: ObjectIdStr, comment_id: ObjectIdStr, claims: 
     if found is None or not await remove_comment(db, found["_id"]):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
     await change_count(db, found["postId"], "commentCount", -1)
+
+
+@router.post(
+    "/{post_id}/share",
+    status_code=status.HTTP_201_CREATED,
+    response_model=Post,
+    responses={
+        status.HTTP_200_OK: {"model": Post, "description": "Already shared by the caller: the existing repost"},
+        status.HTTP_403_FORBIDDEN: {
+            "model": ErrorResponse,
+            "description": "A repost whose original the caller may not read: only its author and their connections "
+            "can share it",
+        },
+        **RATE_LIMITED,
+    },
+    dependencies=[Depends(publish_rate_limit)],
+)
+async def share(post: ReadablePost, claims: CurrentUser, request: Request, response: Response, db: Db) -> Post:
+    """Share a post as a simple repost, with no text of its own. It reaches the feeds like any post, and
+    the caller's connections see the original in it. Sharing a repost shares its original, for those who may
+    read that original: a post travels one hop beyond its author's connections, never further."""
+    if await find_author(db, claims.user_id) is None:  # a token can outlive its account
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not await with_authors(db, [post], claims.user_id):  # the original or its author is gone
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
+    original_id = post.get("sharedFromPostId", post["_id"])
+    if original_id != post["_id"] and await find_visible_post(db, claims.user_id, str(original_id)) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only the author's connections can share this post"
+        )
+    doc, created = await create_repost(request.app, claims.user_id, post)
+    if created:
+        SHARED.inc()
+        await queue_fan_out(request.app, str(doc["_id"]))
+    else:
+        response.status_code = status.HTTP_200_OK
+    (repost,) = await with_authors(db, [doc], claims.user_id)
+    return repost

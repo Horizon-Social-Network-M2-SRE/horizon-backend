@@ -32,6 +32,17 @@ class PostAuthor(BaseModel):
     avatar_url: str | None = None
 
 
+class OriginalPost(BaseModel):
+    """The post a repost points at. No counters: they are on the original itself."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: ObjectIdStr
+    author: PostAuthor
+    text: str
+    created_at: datetime
+
+
 class Post(BaseModel):
     """A post with its author. The same shape wherever a post appears (``/posts``, the feed of #49)."""
 
@@ -44,6 +55,9 @@ class Post(BaseModel):
     like_count: int = Field(ge=0)
     comment_count: int = Field(ge=0)
     liked_by_me: bool = Field(description="Whether the caller likes this post")
+    shared_from: OriginalPost | None = Field(
+        description="The original, when this post is a repost (its own `text` is then empty); null otherwise"
+    )
 
 
 def author_out(author: dict) -> PostAuthor:
@@ -56,7 +70,11 @@ def author_out(author: dict) -> PostAuthor:
     )
 
 
-def post_out(doc: dict, author: dict, liked_by_me: bool) -> Post:
+def original_out(doc: dict, author: dict) -> OriginalPost:
+    return OriginalPost(id=str(doc["_id"]), author=author_out(author), text=doc["text"], created_at=doc["createdAt"])
+
+
+def post_out(doc: dict, author: dict, liked_by_me: bool, shared_from: OriginalPost | None = None) -> Post:
     """The stored post and its author's ``users`` document, as the API shows them (ids as strings).
 
     A post nobody has liked or commented on has no counters stored: they read as 0."""
@@ -68,4 +86,5 @@ def post_out(doc: dict, author: dict, liked_by_me: bool) -> Post:
         like_count=max(0, doc.get("likeCount", 0)),
         comment_count=max(0, doc.get("commentCount", 0)),
         liked_by_me=liked_by_me,
+        shared_from=shared_from,
     )
