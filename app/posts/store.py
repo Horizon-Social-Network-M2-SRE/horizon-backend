@@ -4,10 +4,14 @@ feed (S3-03), so all three read and write the same documents.
 A post is ``{"_id": ObjectId, "authorId": ObjectId, "text": str, "createdAt": datetime (UTC)}``
 (agreed with S3-03 on #49). ``text`` is checked by the route (trimmed, 1 to 1000 characters).
 ``likeCount`` and ``commentCount`` (#73) appear with the first like or comment; missing means 0.
+A repost (#76) also has ``sharedFromPostId``, the original's id, and an empty ``text``. It always points at
+an original, never at another repost.
 
 Index ``authorId 1, createdAt -1, _id -1``: the feed rebuild reads the newest posts of a set of
 authors sorted on ``createdAt -1, _id -1``, and MongoDB merges the per-author ranges in that order
 without sorting in memory. A profile's own posts use the same index.
+
+Unique index ``authorId 1, sharedFromPostId 1``, on reposts only: one repost per person and original.
 """
 
 import logging
@@ -18,16 +22,18 @@ from bson import ObjectId
 from fastapi import FastAPI
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
 from app.interactions.likes import liked_among
-from app.posts.schemas import Post, post_out
+from app.posts.schemas import Post, original_out, post_out
 from app.users.store import USERS
 
 logger = logging.getLogger(__name__)
 
 POSTS = "posts"
 AUTHOR_NEWEST_INDEX = "author_newest"
+ONE_REPOST_INDEX = "one_repost_per_user"
 
 # What a post shows of its author (``PostAuthor``).
 _AUTHOR_FIELDS = {"firstName": 1, "lastName": 1, "avatarUrl": 1}
@@ -36,6 +42,12 @@ _AUTHOR_FIELDS = {"firstName": 1, "lastName": 1, "avatarUrl": 1}
 async def ensure_post_indexes(db: AsyncDatabase) -> None:
     """Idempotent."""
     await db[POSTS].create_index([("authorId", 1), ("createdAt", -1), ("_id", -1)], name=AUTHOR_NEWEST_INDEX)
+    await db[POSTS].create_index(
+        [("authorId", 1), ("sharedFromPostId", 1)],
+        unique=True,
+        partialFilterExpression={"sharedFromPostId": {"$exists": True}},
+        name=ONE_REPOST_INDEX,
+    )
 
 
 async def ensure_post_indexes_at_startup(app: FastAPI) -> None:
@@ -55,16 +67,35 @@ def now_ms() -> datetime:
     return now.replace(microsecond=now.microsecond // 1000 * 1000)
 
 
-async def create_post(app: FastAPI, author_id: str, text: str) -> dict[str, Any]:
-    """Stores the post and returns the stored document. The route then hands it to the fan-out
-    (``app.feed.fanout``, S3-02), which adds it to the feeds."""
+async def _store(app: FastAPI, doc: dict[str, Any]) -> dict[str, Any]:
+    """Stores a post, once the indexes exist, and returns the stored document."""
     db: AsyncDatabase = app.state.db
     if not getattr(app.state, "post_indexes_ready", False):
         await ensure_post_indexes(db)
         app.state.post_indexes_ready = True
-    doc = {"authorId": ObjectId(author_id), "text": text, "createdAt": now_ms()}
     result = await db[POSTS].insert_one(doc)
     return {"_id": result.inserted_id, **doc}
+
+
+async def create_post(app: FastAPI, author_id: str, text: str) -> dict[str, Any]:
+    """Stores the post and returns the stored document. The route then hands it to the fan-out
+    (``app.feed.fanout``, S3-02), which adds it to the feeds."""
+    return await _store(app, {"authorId": ObjectId(author_id), "text": text, "createdAt": now_ms()})
+
+
+async def create_repost(app: FastAPI, author_id: str, post: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Stores a repost of ``post``, or of its original if ``post`` is a repost itself.
+
+    Returns the document, and True if it is new or False if ``author_id`` had already shared it. The
+    unique index decides, so two requests sent together make one repost."""
+    key = {"authorId": ObjectId(author_id), "sharedFromPostId": post.get("sharedFromPostId", post["_id"])}
+    try:
+        return await _store(app, {**key, "text": "", "createdAt": now_ms()}), True
+    except DuplicateKeyError:
+        existing = await app.state.db[POSTS].find_one(key)
+        if existing is None:  # deleted in between: nothing deletes posts today
+            raise
+        return existing, False
 
 
 async def _connected(db: AsyncDatabase, user_a: ObjectId, user_b: ObjectId) -> bool:
@@ -118,11 +149,23 @@ async def find_authors(db: AsyncDatabase, user_ids: set[ObjectId]) -> dict[Objec
 
 async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]], reader_id: str) -> list[Post]:
     """The posts with their authors, in the order given, as ``reader_id`` sees them (``likedByMe``).
-    One query for all the authors (``$in``), and one for the reader's likes.
+    One query for all the authors (``$in``), one for the reader's likes, and one for the originals if
+    there are reposts.
 
     A post whose author no longer exists is left out: there is no name to show, and the account's
-    posts are gone with it. The feed (#49) hydrates its page with this too."""
-    authors = await find_authors(db, {doc["authorId"] for doc in docs})
-    shown = [doc for doc in docs if doc["authorId"] in authors]
+    posts are gone with it. The same for a repost whose original, or its author, is gone. The feed (#49)
+    hydrates its page with this too."""
+    shared_ids = list({doc["sharedFromPostId"] for doc in docs if "sharedFromPostId" in doc})
+    found = [o async for o in db[POSTS].find({"_id": {"$in": shared_ids}})] if shared_ids else []
+    authors = await find_authors(db, {doc["authorId"] for doc in [*docs, *found]})
+    originals = {o["_id"]: original_out(o, authors[o["authorId"]]) for o in found if o["authorId"] in authors}
+    shown = [
+        doc
+        for doc in docs
+        if doc["authorId"] in authors and ("sharedFromPostId" not in doc or doc["sharedFromPostId"] in originals)
+    ]
     liked = await liked_among(db, reader_id, [doc["_id"] for doc in shown])
-    return [post_out(doc, authors[doc["authorId"]], doc["_id"] in liked) for doc in shown]
+    return [
+        post_out(doc, authors[doc["authorId"]], doc["_id"] in liked, originals.get(doc.get("sharedFromPostId")))
+        for doc in shown
+    ]

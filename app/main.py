@@ -21,8 +21,8 @@ from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
 
 # Version of the API contract (openapi.json): 2 = posts, feed and the /ws events (S3-09); 2.1 = likes (S4-01);
-# 2.2 = comments (S4-02).
-API_VERSION = "2.2.0"
+# 2.2 = comments (S4-02); 2.3 = older feed pages (S4-B1); 2.4 = share (S4-03).
+API_VERSION = "2.4.0"
 
 
 @asynccontextmanager
