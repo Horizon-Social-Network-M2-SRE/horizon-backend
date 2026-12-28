@@ -19,7 +19,8 @@ from tests.test_profiles import STUDENT, TEACHER, _sign_up
 
 @pytest.fixture
 def started(services_client):
-    """The app's startup tasks (users, connections, posts and likes indexes) have finished, so the
+    """The app's startup tasks (users, connections, posts, likes and comments
+    indexes) have finished, so the
     database is never dropped under them."""
 
     async def wait():
@@ -30,6 +31,7 @@ def started(services_client):
                 state.connections_startup_task,
                 state.posts_startup_task,
                 state.likes_startup_task,
+                state.comments_startup_task,
             }
         )
 

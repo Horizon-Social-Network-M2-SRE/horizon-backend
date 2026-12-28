@@ -49,7 +49,7 @@ async def ensure_post_indexes_at_startup(app: FastAPI) -> None:
     app.state.post_indexes_ready = True
 
 
-def _now() -> datetime:
+def now_ms() -> datetime:
     """Now, to the millisecond: what MongoDB keeps, so the 201 shows what a later read returns."""
     now = datetime.now(UTC)
     return now.replace(microsecond=now.microsecond // 1000 * 1000)
@@ -62,7 +62,7 @@ async def create_post(app: FastAPI, author_id: str, text: str) -> dict[str, Any]
     if not getattr(app.state, "post_indexes_ready", False):
         await ensure_post_indexes(db)
         app.state.post_indexes_ready = True
-    doc = {"authorId": ObjectId(author_id), "text": text, "createdAt": _now()}
+    doc = {"authorId": ObjectId(author_id), "text": text, "createdAt": now_ms()}
     result = await db[POSTS].insert_one(doc)
     return {"_id": result.inserted_id, **doc}
 
@@ -109,16 +109,20 @@ async def find_author(db: AsyncDatabase, user_id: str) -> dict[str, Any] | None:
     return await db[USERS].find_one({"_id": ObjectId(user_id)}, _AUTHOR_FIELDS)
 
 
+async def find_authors(db: AsyncDatabase, user_ids: set[ObjectId]) -> dict[ObjectId, dict[str, Any]]:
+    """``find_author`` for many accounts, in one query (``$in``). An account that is gone is missing."""
+    if not user_ids:
+        return {}
+    return {a["_id"]: a async for a in db[USERS].find({"_id": {"$in": list(user_ids)}}, _AUTHOR_FIELDS)}
+
+
 async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]], reader_id: str) -> list[Post]:
     """The posts with their authors, in the order given, as ``reader_id`` sees them (``likedByMe``).
     One query for all the authors (``$in``), and one for the reader's likes.
 
     A post whose author no longer exists is left out: there is no name to show, and the account's
     posts are gone with it. The feed (#49) hydrates its page with this too."""
-    author_ids = list({doc["authorId"] for doc in docs})
-    authors = {}
-    if author_ids:
-        authors = {a["_id"]: a async for a in db[USERS].find({"_id": {"$in": author_ids}}, _AUTHOR_FIELDS)}
+    authors = await find_authors(db, {doc["authorId"] for doc in docs})
     shown = [doc for doc in docs if doc["authorId"] in authors]
     liked = await liked_among(db, reader_id, [doc["_id"] for doc in shown])
     return [post_out(doc, authors[doc["authorId"]], doc["_id"] in liked) for doc in shown]

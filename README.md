@@ -114,6 +114,9 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt, likeCount, commentCount, likedByMe}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
 | `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id (and if the author's account is gone); 422 for an id that is not one |
 | `PUT /posts/{id}/like`, `DELETE /posts/{id}/like` | → `LikeState`: `{likeCount, likedByMe}` after the call; both can be repeated safely | 404 for a post the caller may not read, 422 for an id that is not one, 429 past the likes budget |
+| `POST /posts/{id}/comments` | `{text}` → `Comment`: `{id, postId, author, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 500 characters; 404 for a post the caller may not read; 429, in the same budget as `POST /posts` |
+| `GET /posts/{id}/comments?limit&cursor` | `CommentsPage`: `{items, nextCursor}`, oldest first | 422 for `limit` outside 1..50 or a cursor that is not an id; same 404 |
+| `DELETE /posts/{id}/comments/{commentId}` | 204 | 403 for anyone but the comment's author; 404 for an unknown comment, or a post the caller may not read |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -221,8 +224,16 @@ requests arrive together. `likeCount` is kept on the post and moved with `$inc` 
 stored or removed, so a repeated `PUT` or `DELETE` never changes it. A post without the field has 0 likes.
 The two writes are not one transaction (MongoDB runs without a replica set locally): an api killed exactly
 between them leaves the count one off; the `likes` collection stays the truth.
-`likedByMe` is read for a whole page of posts in one query (`with_authors()`). `commentCount` is in the
-contract and stays 0 until the comments routes (S4-02). Counters are not pushed over `/ws` in Sprint 4.
+`likedByMe` is read for a whole page of posts in one query (`with_authors()`). Counters are not
+pushed over `/ws` in Sprint 4.
+
+## Comments
+
+**Flat comments, oldest first (S4-02, #73).** `app/interactions/comments.py`: the `comments` collection holds
+`{postId, authorId, text, createdAt}`. Pages are keyset on `_id` (index `post_oldest`), so a comment added or
+deleted between two pages never makes the next one skip or repeat another. The author is read from `users` at
+each request, in one query per page, as for posts. `commentCount` is kept on the post the same way as `likeCount`.
+Only its author deletes a comment, also after they lost access to the post. No editing and no replies in Sprint 4.
 
 ## Feed fan-out
 
@@ -346,7 +357,7 @@ touches MongoDB.
 | Routes | Identity | Setting | Default |
 |---|---|---|---|
 | `POST /auth/register`, `POST /auth/login` | client IP (neither has a signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
-| `POST /posts` | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
+| `POST /posts` and `POST /posts/{id}/comments`, together | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
 | `PUT` and `DELETE /posts/{id}/like`, together | signed-in user id | `RATE_LIMIT_LIKES_PER_WINDOW` | 60 |
 
 All share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:

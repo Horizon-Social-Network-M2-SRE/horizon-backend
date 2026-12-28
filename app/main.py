@@ -14,13 +14,15 @@ from app.feed.events import document_live_feed
 from app.feed.fanout import create_fan_out
 from app.feed.live import LiveHub
 from app.feed.live import router as live_router
+from app.interactions.comments import ensure_comment_indexes_at_startup
 from app.interactions.likes import ensure_like_indexes_at_startup
 from app.modules import MODULE_ROUTERS
 from app.posts.store import ensure_post_indexes_at_startup
 from app.users.store import ensure_user_indexes_at_startup
 
-# Version of the API contract (openapi.json): 2 = posts, feed and the /ws events (S3-09); 2.1 = likes (S4-01).
-API_VERSION = "2.1.0"
+# Version of the API contract (openapi.json): 2 = posts, feed and the /ws events (S3-09); 2.1 = likes (S4-01);
+# 2.2 = comments (S4-02).
+API_VERSION = "2.2.0"
 
 
 @asynccontextmanager
@@ -45,10 +47,13 @@ async def lifespan(app: FastAPI):
     app.state.like_indexes_ready = False
     like_indexes = asyncio.create_task(ensure_like_indexes_at_startup(app))
     app.state.likes_startup_task = like_indexes
+    app.state.comment_indexes_ready = False
+    comment_indexes = asyncio.create_task(ensure_comment_indexes_at_startup(app))
+    app.state.comments_startup_task = comment_indexes
     try:
         yield
     finally:
-        for task in (indexes, connection_indexes, post_indexes, like_indexes):
+        for task in (indexes, connection_indexes, post_indexes, like_indexes, comment_indexes):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task

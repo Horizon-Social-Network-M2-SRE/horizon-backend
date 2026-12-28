@@ -46,18 +46,23 @@ class Post(BaseModel):
     liked_by_me: bool = Field(description="Whether the caller likes this post")
 
 
+def author_out(author: dict) -> PostAuthor:
+    """The author's ``users`` document, as a post or a comment shows it."""
+    return PostAuthor(
+        id=str(author["_id"]),
+        first_name=author["firstName"],
+        last_name=author["lastName"],
+        avatar_url=author.get("avatarUrl"),
+    )
+
+
 def post_out(doc: dict, author: dict, liked_by_me: bool) -> Post:
     """The stored post and its author's ``users`` document, as the API shows them (ids as strings).
 
     A post nobody has liked or commented on has no counters stored: they read as 0."""
     return Post(
         id=str(doc["_id"]),
-        author=PostAuthor(
-            id=str(author["_id"]),
-            first_name=author["firstName"],
-            last_name=author["lastName"],
-            avatar_url=author.get("avatarUrl"),
-        ),
+        author=author_out(author),
         text=doc["text"],
         created_at=doc["createdAt"],
         like_count=max(0, doc.get("likeCount", 0)),

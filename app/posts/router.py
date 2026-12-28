@@ -29,11 +29,12 @@ router = APIRouter(
 Db = Annotated[AsyncDatabase, Depends(get_db)]
 
 
-async def _publish_rate_limit(
+async def publish_rate_limit(
     request: Request, claims: CurrentUser, redis: Annotated[Redis, Depends(get_redis)]
 ) -> None:
     """Posting's own budget, per signed-in user (S3-10): unlike register and login it has a user
-    id to key on, so one account's flood does not spend another's budget."""
+    id to key on, so one account's flood does not spend another's budget.
+    Comments spend it too (S4-02): both put text in front of other people."""
     settings = request.app.state.settings
     await enforce(
         redis, "posts", claims.user_id, settings.rate_limit_window_seconds, settings.rate_limit_posts_per_window
@@ -51,7 +52,7 @@ async def _publish_rate_limit(
         ),
         **RATE_LIMITED,
     },
-    dependencies=[Depends(_publish_rate_limit)],
+    dependencies=[Depends(publish_rate_limit)],
 )
 async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
     """Publish a plain-text post. Its author and their connections can read it."""
