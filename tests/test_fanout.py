@@ -301,3 +301,9 @@ def test_inline_mode_gives_up_at_the_first_error(started, ada, monkeypatch):  # 
 @pytest.mark.parametrize("result", ["ok", "no_post", "error", "gave_up"])
 def test_every_result_is_exported_from_the_start(result):
     assert REGISTRY.get_sample_value("feed_fanout_runs_total", {"result": result}) is not None
+
+
+def test_a_killed_workers_task_is_given_back_soon_but_not_while_it_waits_for_a_retry():
+    """The Redis broker's default is one hour, during which a post would be missing from the feeds (S4-10)."""
+    options = worker.celery_app.conf.broker_transport_options
+    assert worker.fan_out.retry_backoff_max < options["visibility_timeout"] <= 120
