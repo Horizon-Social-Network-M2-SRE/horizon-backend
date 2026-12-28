@@ -1,8 +1,8 @@
-"""interactions module: like and unlike a post (S4-01). The routes are under the post they act on."""
+"""interactions module: likes (S4-01) and comments (S4-02) on a post. The routes are under the post they act on."""
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pymongo.asynchronous.database import AsyncDatabase
 from redis.asyncio import Redis
 
@@ -11,9 +11,11 @@ from app.core.db import get_db
 from app.core.ratelimit import RATE_LIMITED, enforce
 from app.core.redis import get_redis
 from app.core.responses import validation_error
+from app.interactions.comments import add_comment, find_comment, list_comments, remove_comment
 from app.interactions.likes import add_like, remove_like
-from app.interactions.schemas import LikeState
-from app.posts.store import change_count, find_visible_post
+from app.interactions.schemas import Comment, CommentsPage, LikeState, NewComment, comment_out
+from app.posts.router import publish_rate_limit
+from app.posts.store import change_count, find_author, find_visible_post
 from app.users.schemas import ErrorResponse, ObjectIdStr
 
 router = APIRouter(
@@ -66,3 +68,69 @@ async def unlike(post: ReadablePost, claims: CurrentUser, db: Db) -> LikeState:
     """Remove the caller's like. Without one, nothing changes and the answer is the same."""
     removed = await remove_like(db, post["_id"], claims.user_id)
     return LikeState(like_count=await change_count(db, post["_id"], "likeCount", -int(removed)), liked_by_me=False)
+
+
+@router.post(
+    "/{post_id}/comments",
+    status_code=status.HTTP_201_CREATED,
+    response_model=Comment,
+    responses={
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "The id is not a post id, or text is missing, empty once trimmed, or over 500 characters"
+        ),
+        **RATE_LIMITED,
+    },
+    dependencies=[Depends(publish_rate_limit)],
+)
+async def comment(post: ReadablePost, body: NewComment, claims: CurrentUser, request: Request, db: Db) -> Comment:
+    """Comment on a post, in plain text. Counts in the same budget as publishing a post."""
+    author = await find_author(db, claims.user_id)  # a token can outlive its account, as in POST /posts
+    if author is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    doc = await add_comment(request.app, post["_id"], author["_id"], body.text)
+    await change_count(db, post["_id"], "commentCount", 1)
+    return comment_out(doc, author)
+
+
+@router.get(
+    "/{post_id}/comments",
+    response_model=CommentsPage,
+    responses={
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "The id is not a post id, limit outside 1..50, or a cursor that is not an id"
+        )
+    },
+)
+async def comments(
+    post: ReadablePost,
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    cursor: Annotated[ObjectIdStr | None, Query(description="`nextCursor` of the previous page")] = None,
+) -> CommentsPage:
+    """A post's comments, oldest first."""
+    return await list_comments(db, post["_id"], limit, cursor)
+
+
+@router.delete(
+    "/{post_id}/comments/{comment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_403_FORBIDDEN: {"model": ErrorResponse, "description": "The caller did not write this comment"},
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "No comment with this id on this post, or on a post the caller may not read",
+        },
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("One of the ids is not an id"),
+    },
+)
+async def delete_comment(post_id: ObjectIdStr, comment_id: ObjectIdStr, claims: CurrentUser, db: Db) -> None:
+    """Delete the caller's own comment. Still allowed once they can no longer read the post: a
+    connection that ended must not lock someone's words in."""
+    found = await find_comment(db, post_id, comment_id)
+    if found is not None and str(found["authorId"]) != claims.user_id:
+        if await find_visible_post(db, claims.user_id, post_id) is not None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only its author can delete a comment")
+        found = None  # nobody learns that a post they cannot read has comments
+    if found is None or not await remove_comment(db, found["_id"]):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+    await change_count(db, found["postId"], "commentCount", -1)
