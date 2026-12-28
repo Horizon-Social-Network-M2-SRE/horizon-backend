@@ -3,6 +3,7 @@ feed (S3-03), so all three read and write the same documents.
 
 A post is ``{"_id": ObjectId, "authorId": ObjectId, "text": str, "createdAt": datetime (UTC)}``
 (agreed with S3-03 on #49). ``text`` is checked by the route (trimmed, 1 to 1000 characters).
+``likeCount`` and ``commentCount`` (#73) appear with the first like or comment; missing means 0.
 
 Index ``authorId 1, createdAt -1, _id -1``: the feed rebuild reads the newest posts of a set of
 authors sorted on ``createdAt -1, _id -1``, and MongoDB merges the per-author ranges in that order
@@ -11,13 +12,15 @@ without sorting in memory. A profile's own posts use the same index.
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from bson import ObjectId
 from fastapi import FastAPI
+from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
+from app.interactions.likes import liked_among
 from app.posts.schemas import Post, post_out
 from app.users.store import USERS
 
@@ -84,13 +87,31 @@ async def find_visible_post(db: AsyncDatabase, reader_id: str, post_id: str) -> 
     return None
 
 
+async def change_count(
+    db: AsyncDatabase, post_id: ObjectId, counter: Literal["likeCount", "commentCount"], by: int
+) -> int:
+    """Moves a post's counter by ``by`` (atomic) and returns its value. 0 only reads it: call with the
+    number of likes or comments really stored or removed, so a repeated call never moves it.
+
+    A like and its unlike sent together can reach the counter in the other order: it is -1 for a moment,
+    then 0 again. That moment reads as 0 here and in ``post_out``."""
+    if by:
+        post = await db[POSTS].find_one_and_update(
+            {"_id": post_id}, {"$inc": {counter: by}}, {counter: 1}, return_document=ReturnDocument.AFTER
+        )
+    else:
+        post = await db[POSTS].find_one({"_id": post_id}, {counter: 1})
+    return max(0, (post or {}).get(counter, 0))
+
+
 async def find_author(db: AsyncDatabase, user_id: str) -> dict[str, Any] | None:
     """The fields of ``user_id`` that a post shows (``PostAuthor``), or None if the account is gone."""
     return await db[USERS].find_one({"_id": ObjectId(user_id)}, _AUTHOR_FIELDS)
 
 
-async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]]) -> list[Post]:
-    """The posts with their authors, in the order given. One query for all the authors (``$in``).
+async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]], reader_id: str) -> list[Post]:
+    """The posts with their authors, in the order given, as ``reader_id`` sees them (``likedByMe``).
+    One query for all the authors (``$in``), and one for the reader's likes.
 
     A post whose author no longer exists is left out: there is no name to show, and the account's
     posts are gone with it. The feed (#49) hydrates its page with this too."""
@@ -98,4 +119,6 @@ async def with_authors(db: AsyncDatabase, docs: list[dict[str, Any]]) -> list[Po
     authors = {}
     if author_ids:
         authors = {a["_id"]: a async for a in db[USERS].find({"_id": {"$in": author_ids}}, _AUTHOR_FIELDS)}
-    return [post_out(doc, authors[doc["authorId"]]) for doc in docs if doc["authorId"] in authors]
+    shown = [doc for doc in docs if doc["authorId"] in authors]
+    liked = await liked_among(db, reader_id, [doc["_id"] for doc in shown])
+    return [post_out(doc, authors[doc["authorId"]], doc["_id"] in liked) for doc in shown]

@@ -41,11 +41,11 @@ class FeedPage(BaseModel):
     has_more: bool = Field(description="With `since`: newer posts remain, call again with this cursor")
 
 
-async def _hydrate(db: AsyncDatabase, post_ids: list[str]) -> list[Post]:
+async def _hydrate(db: AsyncDatabase, post_ids: list[str], reader_id: str) -> list[Post]:
     """The posts with their authors, in the feed's order. A post or author deleted since the fan-out
     is skipped (``with_authors`` leaves out a post whose author is gone)."""
     found = {doc["_id"]: doc async for doc in db[POSTS].find({"_id": {"$in": [ObjectId(p) for p in post_ids]}})}
-    return await with_authors(db, [found[oid] for oid in map(ObjectId, post_ids) if oid in found])
+    return await with_authors(db, [found[oid] for oid in map(ObjectId, post_ids) if oid in found], reader_id)
 
 
 @router.get(
@@ -75,7 +75,7 @@ async def get_feed(
     page = await read_feed(db, redis, claims.user_id, limit, position)
     newest = page.positions[0].encode() if page.positions else since
     return FeedPage(
-        items=await _hydrate(db, [p.post_id for p in page.positions]),
+        items=await _hydrate(db, [p.post_id for p in page.positions], claims.user_id),
         cursor=newest,
         has_more=page.has_more,
     )
