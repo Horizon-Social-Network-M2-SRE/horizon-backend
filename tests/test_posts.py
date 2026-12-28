@@ -217,7 +217,7 @@ def test_an_account_that_is_gone_cannot_post(started, ada):  # noqa: F811
 
 
 def test_the_authors_of_many_posts_are_read_in_one_query(started, ada, alan, monkeypatch):  # noqa: F811
-    (_, ada_headers), (alan_id, alan_headers) = ada, alan
+    (ada_id, ada_headers), (alan_id, alan_headers) = ada, alan
     ids = [_post(started, ada_headers, "one").json()["id"], _post(started, alan_headers, "two").json()["id"]]
     ids.append(_post(started, ada_headers, "three").json()["id"])
     docs = [_stored(started, post_id) for post_id in ids]
@@ -233,8 +233,8 @@ def test_the_authors_of_many_posts_are_read_in_one_query(started, ada, alan, mon
         return real_find(collection, *args, **kwargs)
 
     monkeypatch.setattr(type(db[USERS]), "find", counting_find)
-    posts = started.portal.call(with_authors, db, docs)
+    posts = started.portal.call(with_authors, db, docs, ada_id)
 
     assert len(queries) == 1
     assert [post.text for post in posts] == ["one", "three"]  # in order, alan's post left out
-    assert started.portal.call(with_authors, db, []) == []
+    assert started.portal.call(with_authors, db, [], ada_id) == []

@@ -10,6 +10,7 @@ app/
   modules.py       registry of feature module routers
   core/            config, db (AsyncMongoClient), redis, health, metrics
   auth/ users/ connections/ posts/ feed/ interactions/   one package per module, router under /<module>
+                   (interactions: under /posts/{id}, the post they act on)
   models/          shared Pydantic models (profile)
 tests/             module mounting (one case per module), health, metrics, auth
 ```
@@ -110,8 +111,9 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
 | `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
 | `GET /connections/requests?direction&limit&cursor` | `ConnectionsPage` of pending requests: `received` (default, to answer) or `sent` | same 422s, and for an unknown `direction` |
-| `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
+| `POST /posts` | `{text}` → `Post`: `{id, author: {id, firstName, lastName, avatarUrl}, text, createdAt, likeCount, commentCount, likedByMe}` (201) | 422 if `text` is missing, empty once trimmed, or over 1000 characters; 404 if the account no longer exists |
 | `GET /posts/{id}` | `Post`, for its author and the author's connections | 404 for anyone else, the same as an unknown id (and if the author's account is gone); 422 for an id that is not one |
+| `PUT /posts/{id}/like`, `DELETE /posts/{id}/like` | → `LikeState`: `{likeCount, likedByMe}` after the call; both can be repeated safely | 404 for a post the caller may not read, 422 for an id that is not one, 429 past the likes budget |
 
 **Profile cache (S2-02).** `GET /users/me` and `GET /users/{id}` read `profile:<id>` in Redis
 (the `UserMe` JSON, 300 s TTL) and fall back to MongoDB on a miss; the public route drops the email.
@@ -210,6 +212,17 @@ whose author is gone; the feed (#49) can hydrate its page with it, so a post has
 everywhere. In MongoDB a post keeps only `authorId`.
 
 Metric: `posts_created_total`.
+
+## Likes
+
+**One like per user and post (S4-01, #73).** `app/interactions/likes.py`: the `likes` collection holds
+`{postId, userId, createdAt}`, and its unique index `one_like_per_user` refuses a second like even when two
+requests arrive together. `likeCount` is kept on the post and moved with `$inc` only when a like was really
+stored or removed, so a repeated `PUT` or `DELETE` never changes it. A post without the field has 0 likes.
+The two writes are not one transaction (MongoDB runs without a replica set locally): an api killed exactly
+between them leaves the count one off; the `likes` collection stays the truth.
+`likedByMe` is read for a whole page of posts in one query (`with_authors()`). `commentCount` is in the
+contract and stays 0 until the comments routes (S4-02). Counters are not pushed over `/ws` in Sprint 4.
 
 ## Feed fan-out
 
@@ -334,11 +347,12 @@ touches MongoDB.
 |---|---|---|---|
 | `POST /auth/register`, `POST /auth/login` | client IP (neither has a signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
 | `POST /posts` | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
+| `PUT` and `DELETE /posts/{id}/like`, together | signed-in user id | `RATE_LIMIT_LIKES_PER_WINDOW` | 60 |
 
-Both share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:
+All share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:
 either one, or a mix of both, can exhaust it. A Redis outage here is not "no limit": the shared
 handler in `app.core.redis` answers 503 for the same cases as every other route that needs Redis,
-fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|posts"}`.
+fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|posts|likes"}`.
 
 **Decision (S3-13): every attempt counts, successful logins included.** The auth limit exists to stop credential
 guessing and signup spam, and the counter runs before the password is checked, so the request is refused before

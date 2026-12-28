@@ -62,7 +62,7 @@ async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
     doc = await create_post(request.app, claims.user_id, body.text)
     CREATED.inc()
     await queue_fan_out(request.app, str(doc["_id"]))  # into the feeds after this answer (S3-02)
-    return post_out(doc, author)
+    return post_out(doc, author, liked_by_me=False)
 
 
 @router.get(
@@ -79,7 +79,7 @@ async def publish(body: NewPost, claims: CurrentUser, request: Request) -> Post:
 async def read(post_id: ObjectIdStr, claims: CurrentUser, db: Db) -> Post:
     """A post, for its author and the author's connections. Anyone else gets the 404 of a missing post."""
     doc = await find_visible_post(db, claims.user_id, post_id)
-    posts = await with_authors(db, [doc]) if doc is not None else []
+    posts = await with_authors(db, [doc], claims.user_id) if doc is not None else []
     if not posts:  # missing, not readable by the caller, or its author's account is gone
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
     return posts[0]
