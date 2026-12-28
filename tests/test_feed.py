@@ -124,7 +124,12 @@ def test_pending_and_rejected_connections_are_not_in_the_feed(services_client, p
 def test_empty_feed_is_marked_built_and_not_rebuilt_again(services_client, people):
     (_, ada_auth), (alan, _), _ = people
     before = _rebuilds(services_client)
-    assert services_client.get("/feed", headers=ada_auth).json() == {"items": [], "cursor": None, "hasMore": False}
+    assert services_client.get("/feed", headers=ada_auth).json() == {
+        "items": [],
+        "cursor": None,
+        "hasMore": False,
+        "older": None,
+    }
     # Written to MongoDB without a fan-out: a built feed is served from Redis and does not see it.
     _post(services_client, alan, "missed", T0)
     assert _texts(services_client.get("/feed", headers=ada_auth).json()) == []
@@ -150,7 +155,7 @@ def test_since_returns_only_newer_posts(services_client, people):
 
     assert _texts(caught_up) == ["while away"]
     again = services_client.get("/feed", params={"since": caught_up["cursor"]}, headers=ada_auth).json()
-    assert again == {"items": [], "cursor": caught_up["cursor"], "hasMore": False}
+    assert again == {"items": [], "cursor": caught_up["cursor"], "hasMore": False, "older": None}
 
 
 def test_since_pages_through_many_new_posts_oldest_first(services_client, people):
@@ -172,6 +177,57 @@ def test_since_pages_through_many_new_posts_oldest_first(services_client, people
     assert [seen[0], *seen[3:]] == ["new 0", "new 3", "new 4"]
 
 
+def test_before_pages_back_through_older_posts_newest_first(services_client, people):
+    (_, ada_auth), (alan, _), _ = people
+    # Five posts, two of them in the same millisecond.
+    times = [T0 + timedelta(seconds=s) for s in (1, 2, 2, 3, 4)]
+    for i, at in enumerate(times):
+        _post(services_client, alan, f"post {i}", at)
+
+    page = services_client.get("/feed", params={"limit": 2}, headers=ada_auth).json()
+    seen = _texts(page)
+    while page["older"] is not None:
+        page = services_client.get("/feed", params={"before": page["older"], "limit": 2}, headers=ada_auth).json()
+        seen += _texts(page)
+
+    assert [seen[0], seen[1], seen[4]] == ["post 4", "post 3", "post 0"]
+    assert sorted(seen[2:4]) == ["post 1", "post 2"]  # same millisecond: either order, both once
+    assert page["hasMore"] is False
+
+
+def test_older_is_null_only_when_nothing_older_remains(services_client, people):
+    (_, ada_auth), (alan, _), _ = people
+    _post(services_client, alan, "first", T0)
+    _post(services_client, alan, "second", T0 + timedelta(minutes=1))
+
+    two = services_client.get("/feed", params={"limit": 2}, headers=ada_auth).json()
+    assert _texts(two) == ["second", "first"]
+    assert two["older"] is None  # exactly the whole feed: no empty extra page
+
+    one = services_client.get("/feed", params={"limit": 1}, headers=ada_auth).json()
+    assert _texts(one) == ["second"]
+    rest = services_client.get("/feed", params={"before": one["older"]}, headers=ada_auth).json()
+    assert _texts(rest) == ["first"]
+    assert rest["older"] is None
+
+
+def test_since_pages_carry_no_older_cursor(services_client, people):
+    (ada, ada_auth), (alan, _), _ = people
+    _post(services_client, alan, "seen", T0)
+    _post(services_client, alan, "seen too", T0 + timedelta(seconds=1))
+    cursor = services_client.get("/feed", params={"limit": 1}, headers=ada_auth).json()["cursor"]
+    at = T0 + timedelta(minutes=5)
+    _fan_out(services_client, ada, _post(services_client, alan, "new", at), at)
+    assert services_client.get("/feed", params={"since": cursor}, headers=ada_auth).json()["older"] is None
+
+
+def test_since_and_before_together_are_refused(services_client, people):
+    (_, ada_auth), _, _ = people
+    cursor = FeedPosition(to_score(T0), str(ObjectId())).encode()
+    response = services_client.get("/feed", params={"since": cursor, "before": cursor}, headers=ada_auth)
+    assert response.status_code == 422
+
+
 def test_a_deleted_post_is_skipped(services_client, people):
     (_, ada_auth), (alan, _), _ = people
     gone = _post(services_client, alan, "deleted", T0)
@@ -181,11 +237,13 @@ def test_a_deleted_post_is_skipped(services_client, people):
     assert _texts(services_client.get("/feed", headers=ada_auth).json()) == ["kept"]
 
 
-@pytest.mark.parametrize("since", ["nope", "MTIzOmFiYw", FeedPosition(1, "A" * 24).encode()])
-def test_since_must_come_from_the_feed(services_client, people, since):
+@pytest.mark.parametrize("name", ["since", "before"])
+@pytest.mark.parametrize("cursor", ["nope", "MTIzOmFiYw", FeedPosition(1, "A" * 24).encode()])
+def test_cursors_must_come_from_the_feed(services_client, people, name, cursor):
     (_, ada_auth), _, _ = people
-    response = services_client.get("/feed", params={"since": since}, headers=ada_auth)
+    response = services_client.get("/feed", params={name: cursor}, headers=ada_auth)
     assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", name]
 
 
 def test_cursor_round_trip():

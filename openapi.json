@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Horizon Backend",
-    "version": "2.4.0"
+    "version": "2.5.0"
   },
   "paths": {
     "/health": {
@@ -1711,6 +1711,25 @@
               "title": "Since"
             },
             "description": "`cursor` of a previous page: only newer posts"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`older` of a previous page: only older posts",
+              "title": "Before"
+            },
+            "description": "`older` of a previous page: only older posts"
           }
         ],
         "responses": {
@@ -1745,7 +1764,7 @@
             }
           },
           "422": {
-            "description": "limit outside 1..50, or a since not from /feed",
+            "description": "limit outside 1..50, a since or before not from /feed, or since and before together",
             "content": {
               "application/json": {
                 "schema": {
@@ -2754,13 +2773,26 @@
             "type": "boolean",
             "title": "Hasmore",
             "description": "With `since`: newer posts remain, call again with this cursor"
+          },
+          "older": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Older",
+            "description": "Position of the oldest item, to pass as `before` for the next older page (Show more). Null when no older post remains in the feed, and always null with `since`."
           }
         },
         "type": "object",
         "required": [
           "items",
           "cursor",
-          "hasMore"
+          "hasMore",
+          "older"
         ],
         "title": "FeedPage"
       },

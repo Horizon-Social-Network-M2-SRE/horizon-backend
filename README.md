@@ -305,8 +305,13 @@ connections, newest first, each a `Post` like `/posts` returns (hydrated with `w
 `cursor` is the position of the newest item: after a reconnect or a `/ws` resync (S3-04),
 `GET /feed?since=<cursor>&limit=20` answers only the posts after it, the oldest of them first in
 Redis, shown newest first, with `hasMore: true` while more remain. A `since` that is not a feed cursor
-is a 422. A post or author deleted since the fan-out is skipped. There is no `before` cursor yet:
-paging back to older posts waits for infinite scroll in the web app.
+is a 422. A post or author deleted since the fan-out is skipped.
+
+**Older posts (Show more).** Without `since`, the page also carries `older`: the position of its oldest
+item, or null when nothing older remains. `GET /feed?before=<older>&limit=20` answers the posts right
+before it, newest first, with the next `older`. Positions compare as (`createdAt` ms, post id), so posts
+of the same millisecond are neither skipped nor repeated. Paging stops at the 500 posts the Redis feed
+keeps. `since` and `before` together, or a `before` that is not a feed cursor, is a 422.
 
 **Cache-aside rebuild.** The feed is read from `feed:{userId}` (format in `app/feed/keys.py`). If
 `feed:{userId}:built` is missing, the read first rebuilds the feed from MongoDB: the newest 500 posts

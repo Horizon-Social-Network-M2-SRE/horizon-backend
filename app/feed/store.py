@@ -1,4 +1,4 @@
-"""A user's feed in Redis (S3-03): read, cache-aside rebuild from MongoDB, ``since`` cursor.
+"""A user's feed in Redis (S3-03): read, cache-aside rebuild from MongoDB, ``since`` and ``before`` cursors.
 
 The format is the one agreed on #49 and written by the fan-out (``app.feed.keys``, S3-02).
 ``feed:{userId}:built`` marks a feed rebuilt from MongoDB. Without it the sorted set may hold only
@@ -52,6 +52,7 @@ class FeedPosition:
 class FeedSlice:
     positions: list[FeedPosition]  # newest first
     has_more: bool  # with since: newer posts remain after this slice
+    has_older: bool = False  # without since: older posts remain before this slice
 
 
 async def rebuild_feed(db: AsyncDatabase, redis: Redis, user_id: str) -> None:
@@ -76,9 +77,15 @@ async def rebuild_feed(db: AsyncDatabase, redis: Redis, user_id: str) -> None:
 
 
 async def read_feed(
-    db: AsyncDatabase, redis: Redis, user_id: str, limit: int, since: FeedPosition | None = None
+    db: AsyncDatabase,
+    redis: Redis,
+    user_id: str,
+    limit: int,
+    since: FeedPosition | None = None,
+    before: FeedPosition | None = None,
 ) -> FeedSlice:
-    """The newest ``limit`` posts or, with ``since``, the ``limit`` posts right after it (catch-up)."""
+    """The newest ``limit`` posts; with ``since``, the ``limit`` posts right after it (catch-up);
+    with ``before``, the ``limit`` posts right before it (scrolling back). Not both."""
     if await redis.exists(built_key(user_id)):
         FEED_READS.labels("cache").inc()
     else:
@@ -91,9 +98,19 @@ async def read_feed(
     pipe.expire(built_key(user_id), FEED_TTL_SECONDS)
     await pipe.execute()
 
-    if since is None:
-        rows = await redis.zrevrange(key, 0, limit - 1, withscores=True)
-        return FeedSlice([FeedPosition(int(s), m) for m, s in rows], has_more=False)
+    if since is None and before is None:
+        rows = await redis.zrevrange(key, 0, limit, withscores=True)  # one extra: are there older ones?
+        older = [FeedPosition(int(s), m) for m, s in rows]
+        return FeedSlice(older[:limit], has_more=False, has_older=len(older) > limit)
+
+    if before is not None:
+        # Strictly before `before` in (score, member) order: same-millisecond posts with a smaller id,
+        # then every earlier millisecond. Read one extra to know whether more remain.
+        same_ms = await redis.zrangebyscore(key, before.score, before.score, withscores=True)
+        older = sorted((FeedPosition(int(s), m) for m, s in same_ms if m < before.post_id), reverse=True)
+        earlier = await redis.zrevrangebyscore(key, f"({before.score}", "-inf", start=0, num=limit + 1, withscores=True)
+        older += [FeedPosition(int(s), m) for m, s in earlier]
+        return FeedSlice(older[:limit], has_more=False, has_older=len(older) > limit)
 
     # Strictly after `since` in (score, member) order: same-millisecond posts with a greater id,
     # then every later millisecond. Read one extra to know whether more remain.

@@ -1,4 +1,5 @@
-"""feed module: GET /feed, the newest posts of the caller and their connections (S3-03)."""
+"""feed module: GET /feed, the newest posts of the caller and their connections (S3-03), newer with
+``since`` (catch-up) or older with ``before`` (Show more)."""
 
 from typing import Annotated
 
@@ -39,6 +40,10 @@ class FeedPage(BaseModel):
         "The `since` given when there is nothing newer; null for an empty feed."
     )
     has_more: bool = Field(description="With `since`: newer posts remain, call again with this cursor")
+    older: str | None = Field(
+        description="Position of the oldest item, to pass as `before` for the next older page (Show more). "
+        "Null when no older post remains in the feed, and always null with `since`."
+    )
 
 
 async def _hydrate(db: AsyncDatabase, post_ids: list[str], reader_id: str) -> list[Post]:
@@ -52,7 +57,9 @@ async def _hydrate(db: AsyncDatabase, post_ids: list[str], reader_id: str) -> li
     "",
     response_model=FeedPage,
     responses={
-        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("limit outside 1..50, or a since not from /feed")
+        status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error(
+            "limit outside 1..50, a since or before not from /feed, or since and before together"
+        )
     },
 )
 async def get_feed(
@@ -64,18 +71,32 @@ async def get_feed(
         str | None,
         Query(max_length=CURSOR_MAX_LENGTH, description="`cursor` of a previous page: only newer posts"),
     ] = None,
+    before: Annotated[
+        str | None,
+        Query(max_length=CURSOR_MAX_LENGTH, description="`older` of a previous page: only older posts"),
+    ] = None,
 ) -> FeedPage:
-    try:
-        position = FeedPosition.decode(since) if since is not None else None
-    except InvalidCursor:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=[{"type": "value_error", "loc": ["query", "since"], "msg": "since is not a feed cursor"}],
-        ) from None
-    page = await read_feed(db, redis, claims.user_id, limit, position)
+    if since is not None and before is not None:
+        raise _invalid("since", "since and before cannot be used together")
+    newer_than = _position("since", since)
+    older_than = _position("before", before)
+    page = await read_feed(db, redis, claims.user_id, limit, since=newer_than, before=older_than)
     newest = page.positions[0].encode() if page.positions else since
     return FeedPage(
         items=await _hydrate(db, [p.post_id for p in page.positions], claims.user_id),
         cursor=newest,
         has_more=page.has_more,
+        older=page.positions[-1].encode() if page.has_older else None,
     )
+
+
+def _invalid(name: str, msg: str) -> HTTPException:
+    detail = [{"type": "value_error", "loc": ["query", name], "msg": msg}]
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
+
+
+def _position(name: str, cursor: str | None) -> FeedPosition | None:
+    try:
+        return FeedPosition.decode(cursor) if cursor is not None else None
+    except InvalidCursor:
+        raise _invalid(name, f"{name} is not a feed cursor") from None
