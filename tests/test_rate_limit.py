@@ -11,6 +11,7 @@ from app.core.redis import create_redis
 from app.export_openapi import OPENAPI_FILE
 from app.main import create_app
 from tests.conftest import REQUIRE_SERVICES, SERVICES_MESSAGE, wait_until_ready
+from tests.test_google import FakeGoogle, _callback, _start
 from tests.test_profiles import STUDENT, _sign_up
 
 
@@ -108,7 +109,10 @@ def test_retry_after_is_the_time_left_in_the_window(now, expected):
     assert retry_after(now, 60) == expected
 
 
-@pytest.mark.parametrize(("method", "path"), [("post", "/auth/login"), ("post", "/auth/register"), ("post", "/posts")])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("post", "/auth/login"), ("post", "/auth/register"), ("post", "/auth/google/signup"), ("post", "/posts")],
+)
 def test_429_is_in_the_contract(method, path):
     paths = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["paths"]
     error = paths[path][method]["responses"]["429"]
@@ -144,3 +148,78 @@ def test_redis_down_on_posting_answers_503(posts_client):
         posts_client.portal.call(posts_client.app.state.redis.aclose)
         posts_client.app.state.redis = real
     assert response.status_code == 503
+
+
+# ---------- Google (#85) ----------
+
+GOOGLE_SIGNUP = {"firstName": "Nour", "lastName": "Saidi", "userType": "student", "major": "SRE"}
+
+
+@pytest.fixture
+def google_client(auth_client):
+    """Auth limited to 3 per window (auth_client), starting a Google sign-in to 5, a fake Google, and
+    one long window so that no test crosses a boundary."""
+    auth_client.app.state.google = FakeGoogle()
+    settings = auth_client.app.state.settings
+    settings.rate_limit_google_per_window = 5
+    settings.rate_limit_window_seconds = 86_400
+    return auth_client
+
+
+def _login(client):
+    return client.post("/auth/login", data={"username": "nobody@example.com", "password": "x"})
+
+
+def _keys(client, pattern):
+    return client.portal.call(client.app.state.redis.keys, pattern)
+
+
+def test_google_signup_shares_the_auth_budget(google_client):
+    assert _callback(google_client, code="new", state=_start(google_client)).headers["location"] == "/register/google"
+    for _ in range(3):
+        assert _login(google_client).status_code == 401
+    refused = google_client.post("/auth/google/signup", json=GOOGLE_SIGNUP)
+    assert refused.status_code == 429
+    assert refused.json() == {"detail": "Too many requests, try again later"}
+    assert int(refused.headers["Retry-After"]) >= 1
+
+    # Nothing was created and the pending sign-up is kept: the same form works in the next window.
+    google_client.portal.call(google_client.app.state.redis.delete, *_keys(google_client, "ratelimit:auth:*"))
+    assert google_client.post("/auth/google/signup", json=GOOGLE_SIGNUP).status_code == 201
+
+
+def test_google_signup_attempts_count_for_register_and_login(google_client):
+    for _ in range(3):
+        assert google_client.post("/auth/google/signup", json=GOOGLE_SIGNUP).status_code == 404
+    assert _login(google_client).status_code == 429
+
+
+def test_google_sign_in_does_not_use_the_auth_budget(google_client):
+    _callback(google_client, code="new", state=_start(google_client))
+    assert google_client.post("/auth/google/signup", json=GOOGLE_SIGNUP).status_code == 201
+    for _ in range(4):  # more than the auth budget of 3
+        response = _callback(google_client, code="new", state=_start(google_client))
+        assert response.headers["location"] == "/feed"
+    assert _login(google_client).status_code == 401  # second hit of the auth budget, after the sign-up
+
+
+def test_excess_google_starts_go_back_to_sign_in(google_client):
+    def rejected():
+        return REGISTRY.get_sample_value("rate_limit_rejections_total", {"route": "google"}) or 0
+
+    states = [_start(google_client) for _ in range(5)]
+    before = rejected()
+    response = google_client.get("/auth/google/start", follow_redirects=False)
+    assert response.status_code == 303  # a page for a person, not a JSON 429
+    assert response.headers["location"] == "/login?error=google_failed"
+    assert rejected() == before + 1
+    assert len(_keys(google_client, "auth:google:state:*")) == len(states)  # nothing stored for it
+
+
+def test_a_started_google_sign_in_can_finish_past_the_limit(google_client):
+    state = [_start(google_client) for _ in range(5)][-1]
+    # Someone else behind the same address goes over the limit; this browser keeps its own cookie.
+    google_client.get("/auth/google/start", headers={"Cookie": "google_state=other"}, follow_redirects=False)
+    google_client.cookies.set("google_state", state, domain="testserver.local", path="/auth/google")
+    response = _callback(google_client, code="new", state=state)
+    assert response.headers["location"] == "/register/google"

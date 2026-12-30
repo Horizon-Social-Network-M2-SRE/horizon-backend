@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Horizon Backend",
-    "version": "2.6.0"
+    "version": "2.7.0"
   },
   "paths": {
     "/health": {
@@ -586,6 +586,16 @@
           },
           "409": {
             "description": "Email already registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this client in the current window: retry after Retry-After",
             "content": {
               "application/json": {
                 "schema": {

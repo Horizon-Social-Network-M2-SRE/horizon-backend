@@ -27,11 +27,12 @@ from redis.exceptions import RedisError
 from app.auth.deps import REDIS_UNAVAILABLE
 from app.auth.google import GoogleAuthError, GoogleDomainError, GoogleIdentity, GoogleOAuth, Pkce
 from app.auth.metrics import GOOGLE_SIGNINS
-from app.auth.router import TokenResponse, _token_response
+from app.auth.router import TokenResponse, _auth_rate_limit, _token_response
 from app.auth.schemas import GoogleSignupPending, GoogleSignupRequest, GoogleStatus
 from app.auth.tokens import issue_tokens, revoke_user_sessions
 from app.core.config import Settings
 from app.core.db import get_db
+from app.core.ratelimit import RATE_LIMITED, by_client_ip, enforce
 from app.core.redis import REDIS_OUTAGE_ERRORS, get_redis
 from app.models.profile import parse_profile
 from app.users.profiles import cache_key
@@ -116,9 +117,20 @@ async def google_start(
         return _back_to_login("unavailable", settings)
     state, nonce, pkce = secrets.token_urlsafe(32), secrets.token_urlsafe(32), Pkce.new()
     try:
+        # Its own budget, not the one of register and login: many people behind one address may sign
+        # in with Google. It covers /callback too, which calls Google only with a state stored here.
+        await enforce(
+            redis,
+            "google",
+            by_client_ip(request),
+            settings.rate_limit_window_seconds,
+            settings.rate_limit_google_per_window,
+        )
         await redis.set(
             STATE_PREFIX + state, json.dumps({"verifier": pkce.verifier, "nonce": nonce}), ex=STATE_TTL_SECONDS
         )
+    except HTTPException:  # over the limit: a browser navigation, so no JSON 429 (see _redis_down)
+        return _back_to_login("failed", settings)
     except REDIS_OUTAGE_ERRORS as exc:
         return _redis_down("start", exc, settings)
     response = RedirectResponse(
@@ -285,7 +297,9 @@ async def google_signup_pending(request: Request, redis: Annotated[Redis, Depend
     responses={
         **_NO_PENDING,
         status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Email already registered"},
+        **RATE_LIMITED,
     },
+    dependencies=[Depends(_auth_rate_limit)],  # creates an account: same budget as register and login
 )
 async def google_signup(
     request: Request,

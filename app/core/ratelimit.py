@@ -37,7 +37,7 @@ class _Identity(Protocol):
 
 
 def by_client_ip(request: Request) -> str:
-    """Identity for routes with no signed-in user yet (register, login)."""
+    """Identity for routes with no signed-in user yet (register, login, Google)."""
     client = request.client
     return client.host if client else "unknown"
 
