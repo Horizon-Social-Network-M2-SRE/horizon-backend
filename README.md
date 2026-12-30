@@ -107,6 +107,7 @@ Fields belonging to another user type are rejected. Use `parse_profile(payload)`
 | `PATCH /users/me` | `ProfileUpdate` (only the fields sent change) → `UserMe` | 422 for `email`, `userType`, an unknown field, a null required field, or the type-specific field of another type |
 | `GET /users/{id}` | `UserPublic`: another user's profile, without the email | 404 if unknown |
 | `GET /users?q&type&limit&cursor` | `SearchPage`: `{items, nextCursor}`, each item a profile without email or bio, plus `connection` | 422 for an empty or 50+ character `q`, an unknown `type`, `limit` outside 1..50, or a cursor not made by the API |
+| `GET /users/suggestions?limit` | `{items}`: people to connect with, best first, each the same as a search result with `connection` `none` | 422 for `limit` outside 1..20 (default 5) |
 | `POST /connections` | `{userId}` → `Connection`: `{id, requesterId, addresseeId, status, createdAt}` (201), `status` `pending` | 409 if a request between the two is pending (either direction) or they are connected, 404 if the account does not exist, 422 for the caller's own id |
 | `POST /connections/{id}/accept`, `.../reject` | → `Connection` with `status` `accepted` or `rejected` and `respondedAt` | 403 for the requester, 404 for a link the caller is not part of (or unknown), 409 if already answered |
 | `GET /connections?limit&cursor` | `ConnectionsPage`: `{items, nextCursor}`, the caller's accepted links, newest first; each item is a `Connection` plus `user`, the other person as a search result | 422 for `limit` outside 1..50 or a cursor that is not an id |
@@ -156,6 +157,15 @@ the last page. The caller is never a result, and an empty result is `200 {"items
 with an incomplete profile is skipped and logged rather than failing the search.
 Metric: `users_search_total{result="results|empty"}`, counted once per search (not per page); latency is
 `http_request_duration_seconds{handler="/users"}`.
+
+**Suggestions (#83).** `GET /users/suggestions?limit=5` gives people to connect with before any search, so
+a new account is not left with an empty panel. Three sources fill the list in this order, the newest
+account first in each: people connected with the caller's connections, the most shared connections
+first (counted over the caller's 500 latest accepted links); people of the same type with the same major,
+speciality or role (free text, so compared without case or accents: `FIELD_COLLATION` and the `same_*`
+indexes); then the newest accounts. The caller and anyone with a link to them are left out, a rejected
+link included: search still finds that person, but they are not suggested again. A deleted or incomplete
+account is passed over and the next one takes its place. Nothing is cached.
 
 Errors answered by the API are `{"detail": "..."}` (`ErrorResponse`); 422 uses FastAPI's validation format: `{"detail": [{"loc", "msg", "type"}]}`, typed as `HTTPValidationError` on every route of the contract, including the 422s the routes raise themselves (`validation_error()` in `app/core/responses.py` keeps a route's own description and the type; a test fails on an untyped 422).
 

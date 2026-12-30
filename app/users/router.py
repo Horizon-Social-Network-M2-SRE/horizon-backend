@@ -13,9 +13,10 @@ from app.core.responses import validation_error
 from app.models.profile import UserType
 from app.users.metrics import SEARCHES
 from app.users.profiles import FieldNotForUserType, ProfileNotFound, load_me, load_public, update_profile
-from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, SearchPage, UserMe, UserPublic
+from app.users.schemas import ErrorResponse, ObjectIdStr, ProfileUpdate, SearchPage, Suggestions, UserMe, UserPublic
 from app.users.search import CURSOR_MAX_LENGTH, InvalidCursor, search_users
 from app.users.store import normalize_name
+from app.users.suggestions import suggest_people
 
 router = APIRouter(
     prefix="/users",
@@ -90,6 +91,26 @@ async def search(
     if cursor is None:  # counted once per search, not once per page
         SEARCHES.labels("results" if page.items else "empty").inc()
     return page
+
+
+# Declared before /{user_id}, which would take "suggestions" for an id.
+@router.get(
+    "/suggestions",
+    response_model=Suggestions,
+    responses={status.HTTP_422_UNPROCESSABLE_CONTENT: validation_error("limit outside 1..20")},
+)
+async def suggestions(
+    claims: CurrentUser,
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=20, description="How many people at most")] = 5,
+) -> Suggestions:
+    """People the caller may want to connect with, best first.
+
+    First the people connected with the caller's connections (the most shared connections first),
+    then those of the same type with the same major, speciality or role, then the newest accounts.
+    Never the caller, nor anyone they already have a link with, even a rejected one: `connection` is
+    always `none`. An empty list is a 200."""
+    return await suggest_people(db, claims.user_id, limit)
 
 
 @router.get("/me", response_model=UserMe, responses=_NO_ACCOUNT)

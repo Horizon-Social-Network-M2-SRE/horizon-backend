@@ -103,6 +103,12 @@ class SearchPage(BaseModel):
     )
 
 
+class Suggestions(BaseModel):
+    """Body of ``GET /users/suggestions``: people to connect with, best first."""
+
+    items: list[UserSearchResult]
+
+
 class ProfileUpdate(BaseModel):
     """Body of ``PATCH /users/me``: only the fields sent change.
 

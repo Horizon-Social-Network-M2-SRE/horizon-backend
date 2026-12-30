@@ -9,10 +9,15 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from pymongo import UpdateOne
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.collation import Collation
 
 logger = logging.getLogger(__name__)
 
 USERS = "users"
+
+# How two majors, specialities or roles compare in the suggestions (#83): they are typed freely, so
+# "SRE" and "sre", "Réseaux" and "reseaux" are the same. A query must pass it to use the indexes.
+FIELD_COLLATION = Collation("en", strength=1)
 
 # Hyphens and apostrophes count as spaces, on the stored keys and on the search text alike:
 # "Ben-Ali" and "ben ali" both become "ben ali", whichever way the user types it.
@@ -24,13 +29,16 @@ _FILL_BATCH = 500
 
 
 async def ensure_user_indexes(db: AsyncDatabase) -> None:
-    """Unique email (the duplicate check relies on it), unique Google account, and the search
-    index on ``searchKeys``. Idempotent."""
+    """Unique email (the duplicate check relies on it), unique Google account, the search index on
+    ``searchKeys``, and one index per type-specific field for the suggestions. Idempotent."""
     await db[USERS].create_index("email", unique=True, name="email_unique")
     # Only accounts that signed in with Google have googleSub.
     await db[USERS].create_index("googleSub", unique=True, sparse=True, name="google_sub_unique")
     # Multikey: one entry per word start, so an anchored ^prefix query on any word uses the index.
     await db[USERS].create_index("searchKeys", name="search_keys")
+    # Suggestions: the accounts with the same major, speciality or role, newest first.
+    for field in ("major", "adminRole", "speciality"):
+        await db[USERS].create_index([(field, 1), ("_id", -1)], name=f"same_{field}", collation=FIELD_COLLATION)
 
 
 async def ensure_user_indexes_at_startup(app: FastAPI) -> None:

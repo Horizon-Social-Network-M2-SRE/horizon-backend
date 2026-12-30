@@ -142,4 +142,4 @@ def test_the_live_events_are_in_the_contract():
 
 
 def test_the_contract_version():
-    assert json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["info"]["version"] == "2.5.0"
+    assert json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))["info"]["version"] == "2.6.0"
