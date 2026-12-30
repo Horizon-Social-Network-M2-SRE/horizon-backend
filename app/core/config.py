@@ -22,11 +22,13 @@ class Settings(BaseSettings):
     # Where the worker serves its own /metrics (the api serves its own on /metrics).
     worker_metrics_port: int = 9101
 
-    # Rate limiting (S3-10): a fixed window per Redis counter (app.core.ratelimit). Login and
-    # register share one budget per client IP (unauthenticated, so there is no user id yet);
+    # Rate limiting (S3-10): a fixed window per Redis counter (app.core.ratelimit). Login,
+    # register and the Google sign-up share one budget per client IP (unauthenticated, so there is
+    # no user id yet); starting a Google sign-in has its own, larger one, also per IP;
     # posting has its own budget per signed-in user, and so do likes (like and unlike together).
     rate_limit_window_seconds: int = 60
     rate_limit_auth_per_window: int = 10
+    rate_limit_google_per_window: int = 60
     rate_limit_posts_per_window: int = 20
     rate_limit_likes_per_window: int = 60
 

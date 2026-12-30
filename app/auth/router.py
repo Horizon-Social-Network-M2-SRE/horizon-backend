@@ -35,8 +35,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 _USER_ME: TypeAdapter[UserMe] = TypeAdapter(UserMe)
 
-# Register and login share one budget per client IP (S3-10): neither has a signed-in user yet to
-# key on, and both are the endpoints credential-stuffing and signup spam would hit.
+# Register, login and the Google sign-up (google_routes.py) share one budget per client IP (S3-10):
+# none has a signed-in user yet to key on, and they are the endpoints credential-stuffing and
+# signup spam would hit.
 _auth_rate_limit = rate_limited("auth", "rate_limit_auth_per_window")
 
 

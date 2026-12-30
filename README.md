@@ -387,21 +387,29 @@ touches MongoDB.
 
 | Routes | Identity | Setting | Default |
 |---|---|---|---|
-| `POST /auth/register`, `POST /auth/login` | client IP (neither has a signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
+| `POST /auth/register`, `POST /auth/login`, `POST /auth/google/signup`, together | client IP (no signed-in user yet) | `RATE_LIMIT_AUTH_PER_WINDOW` | 10 |
+| `GET /auth/google/start` | client IP | `RATE_LIMIT_GOOGLE_PER_WINDOW` | 60 |
 | `POST /posts`, `POST /posts/{id}/comments` and `POST /posts/{id}/share`, together | signed-in user id | `RATE_LIMIT_POSTS_PER_WINDOW` | 20 |
 | `PUT` and `DELETE /posts/{id}/like`, together | signed-in user id | `RATE_LIMIT_LIKES_PER_WINDOW` | 60 |
 
-All share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register and login share one budget per client:
-either one, or a mix of both, can exhaust it. A Redis outage here is not "no limit": the shared
+All share `RATE_LIMIT_WINDOW_SECONDS` (default 60). Register, login and the Google sign-up share one budget per
+client: any one of them, or a mix, can exhaust it. A Redis outage here is not "no limit": the shared
 handler in `app.core.redis` answers 503 for the same cases as every other route that needs Redis,
-fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|posts|likes"}`.
+fail closed, so an outage never grants unlimited requests. Metric: `rate_limit_rejections_total{route="auth|google|posts|likes"}`.
+
+**Google (#85).** `POST /auth/google/signup` creates an account, so it counts like register; past the limit the
+pending sign-up is kept, and the person can send the form again. `/auth/google/start` has a larger budget of its
+own, so students behind one address do not block each other or password sign-in. It is a browser navigation: past
+the limit it goes back to `/login?error=google_failed`, not to a JSON 429. `/auth/google/callback` has no limit: it
+calls Google only with a single-use `state` that `/start` stored, and nobody is refused after giving consent. A
+client can keep the states of 10 minutes and use them all at once.
 
 **Decision (S3-13): every attempt counts, successful logins included.** The auth limit exists to stop credential
 guessing and signup spam, and the counter runs before the password is checked, so the request is refused before
 MongoDB or the hash is touched. Counting only failures would need a second Redis write after the check and would let
 a client with one valid account probe other accounts between its own successes. The cost is that many users behind
-one address (a campus NAT) share 10 attempts a minute, and the budget is one for register and login together, so
-a busy NAT also limits sign-ups. That is a deployment setting, not a code change: raise
+one address (a campus NAT) share 10 attempts a minute, and the budget is one for register, login and the Google
+sign-up together, so a busy NAT also limits sign-ups. That is a deployment setting, not a code change: raise
 `RATE_LIMIT_AUTH_PER_WINDOW` for such a site, and make sure the api sees the real client address
 (`FORWARDED_ALLOW_IPS`, see horizon-infrastructure). Revisit with real traffic after the Sprint 5 load test.
 The 60 s window is fixed (it restarts on the minute), not sliding: a burst split across two windows can send up to
