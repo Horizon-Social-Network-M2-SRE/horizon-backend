@@ -20,13 +20,13 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.connections.store import CONNECTIONS, ConnectionStatus, pair_key
 from app.models.profile import UserType
-from app.users.schemas import SearchPage, UserSearchResult
+from app.users.schemas import ConnectionState, SearchPage, UserSearchResult
 from app.users.store import USERS
 
 logger = logging.getLogger(__name__)
 
 _RESULT = TypeAdapter(UserSearchResult)
-_FIELDS = {
+RESULT_FIELDS = {
     "firstName": 1,
     "lastName": 1,
     "userType": 1,
@@ -84,12 +84,23 @@ def search_filter(
     return query
 
 
-async def _connections(db: AsyncDatabase, caller: ObjectId, user_ids: list[ObjectId]) -> dict[str, str]:
+def to_result(doc: dict[str, Any], connection: ConnectionState) -> UserSearchResult | None:
+    """The row shown for an account, or None for an incomplete one: an account missing a required
+    field must not break everyone's list, so it is skipped, loudly."""
+    user_id = str(doc["_id"])
+    try:
+        return _RESULT.validate_python({**doc, "id": user_id, "connection": connection})
+    except ValidationError:
+        logger.warning("account %s skipped in people results: incomplete profile", user_id)
+        return None
+
+
+async def _connections(db: AsyncDatabase, caller: ObjectId, user_ids: list[ObjectId]) -> dict[str, ConnectionState]:
     """``connection`` of each user id, from the caller's point of view (missing means "none")."""
     keys = {pair_key(caller, user_id): str(user_id) for user_id in user_ids}
     if not keys:
         return {}
-    states: dict[str, str] = {}
+    states: dict[str, ConnectionState] = {}
     cursor = db[CONNECTIONS].find(
         {"pairKey": {"$in": list(keys)}}, {"pairKey": 1, "requesterId": 1, "status": 1, "_id": 0}
     )
@@ -121,7 +132,7 @@ async def search_users(
     after = decode_cursor(cursor) if cursor else None
     docs = (
         await db[USERS]
-        .find(search_filter(text, caller, user_type, after), _FIELDS)
+        .find(search_filter(text, caller, user_type, after), RESULT_FIELDS)
         .sort([("searchName", 1), ("_id", 1)])
         .limit(limit + 1)  # one more tells whether there is a next page
         .to_list()
@@ -130,13 +141,7 @@ async def search_users(
     docs = docs[:limit]
     states = await _connections(db, caller, [doc["_id"] for doc in docs])
 
-    items = []
-    for doc in docs:
-        user_id = str(doc["_id"])
-        try:
-            items.append(_RESULT.validate_python({**doc, "id": user_id, "connection": states.get(user_id, "none")}))
-        except ValidationError:
-            # An account missing a required field must not break everyone's search: skip it, loudly.
-            logger.warning("account %s skipped in search results: incomplete profile", user_id)
+    rows = [to_result(doc, states.get(str(doc["_id"]), "none")) for doc in docs]
+    items = [row for row in rows if row is not None]
     next_cursor = encode_cursor(docs[-1]["searchName"], docs[-1]["_id"]) if has_more else None
     return SearchPage(items=items, next_cursor=next_cursor)

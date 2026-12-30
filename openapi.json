@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Horizon Backend",
-    "version": "2.5.0"
+    "version": "2.6.0"
   },
   "paths": {
     "/health": {
@@ -722,6 +722,79 @@
           },
           "422": {
             "description": "q missing, empty (also once spaces, hyphens and apostrophes are removed) or over 50 characters; unknown type; limit outside 1..50; cursor not from a previous page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/users/suggestions": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Suggestions",
+        "description": "People the caller may want to connect with, best first.\n\nFirst the people connected with the caller's connections (the most shared connections first),\nthen those of the same type with the same major, speciality or role, then the newest accounts.\nNever the caller, nor anyone they already have a link with, even a rejected one: `connection` is\nalways `none`. An empty list is a 200.",
+        "operationId": "suggestions_users_suggestions_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "How many people at most",
+              "default": 5,
+              "title": "Limit"
+            },
+            "description": "How many people at most"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sessions store (Redis) unavailable: retry after the Retry-After delay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "limit outside 1..20",
             "content": {
               "application/json": {
                 "schema": {
@@ -3840,6 +3913,41 @@
           "major"
         ],
         "title": "StudentResult"
+      },
+      "Suggestions": {
+        "properties": {
+          "items": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/StudentResult"
+                },
+                {
+                  "$ref": "#/components/schemas/StaffResult"
+                },
+                {
+                  "$ref": "#/components/schemas/TeacherResult"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "userType",
+                "mapping": {
+                  "staff": "#/components/schemas/StaffResult",
+                  "student": "#/components/schemas/StudentResult",
+                  "teacher": "#/components/schemas/TeacherResult"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "Suggestions",
+        "description": "Body of ``GET /users/suggestions``: people to connect with, best first."
       },
       "TeacherGoogleSignup": {
         "properties": {
